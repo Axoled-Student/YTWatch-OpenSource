@@ -36,6 +36,24 @@ final class StreamingTests: XCTestCase {
         XCTAssertTrue(queue.upNext(limit: 10).isEmpty)
     }
 
+    func testRepeatAllDoesNotRestoreSuspendedAutoQueueTracks() {
+        var queue = PlaybackQueue()
+        var rng = SystemRandomNumberGenerator()
+        let indices = 0..<4
+        queue.build(availableIndices: Array(indices), startAt: 1, shuffled: false, using: &rng)
+        let suspended = queue.upNext(limit: queue.order.count)
+        queue.trimUpcoming()
+
+        let available = StreamingQueue.availableIndices(in: indices, excluding: suspended)
+        XCTAssertEqual(queue.advance(forward: true, repeatAll: true, availableIndices: available, using: &rng), .play(0))
+        XCTAssertEqual(queue.upNext(limit: 10), [1])
+        XCTAssertEqual(queue.advance(forward: true, repeatAll: true, availableIndices: available, using: &rng), .play(1))
+        XCTAssertTrue(queue.upNext(limit: 10).isEmpty)
+
+        queue.append(suspended)
+        XCTAssertEqual(queue.upNext(limit: 10), [2, 3])
+    }
+
     func testCacheDeduplicatesWorkAndRejectsPartialDownloads() {
         var cache = StreamCacheBookkeeping()
         XCTAssertFalse(cache.begin("saved", isCached: true))

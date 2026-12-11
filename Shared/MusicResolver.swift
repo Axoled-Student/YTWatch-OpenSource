@@ -109,6 +109,11 @@ struct MusicResolver: Sendable {
 }
 
 enum StreamingQueue {
+    static func availableIndices(in indices: Range<Int>, excluding suspended: [Int]) -> [Int] {
+        let excluded = Set(suspended)
+        return indices.filter { !excluded.contains($0) }
+    }
+
     static func additions(from candidates: [Track], excluding existing: Set<String>, limit: Int) -> [Track] {
         guard limit > 0 else { return [] }
         var seen = existing

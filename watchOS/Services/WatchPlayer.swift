@@ -793,7 +793,9 @@ final class WatchPlayer: ObservableObject {
     // MARK: - Private
 
     private func availableIndices(in playlist: Playlist) -> [Int] {
-        if onlineResolver != nil { return Array(playlist.tracks.indices) }
+        if onlineResolver != nil {
+            return StreamingQueue.availableIndices(in: playlist.tracks.indices, excluding: suspendedOnlineIndices)
+        }
         let availableIds = WatchFileReceiver.shared.cachedOrFreshTrackIds()
         return playlist.tracks.indices.filter {
             availableIds.contains(playlist.tracks[$0].videoId)
