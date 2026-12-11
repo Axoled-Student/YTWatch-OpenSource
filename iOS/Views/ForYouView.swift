@@ -26,13 +26,14 @@ final class ForYouStore: ObservableObject {
     }
 
     private func fetchLiked() async {
-        let tracks = (try? await YTMusicClient.shared.fetchLikedSongs()) ?? []
+        guard let tracks = try? await YTMusicClient.shared.fetchLikedSongs() else { return }
         likedSongs = Playlist(
             id: "VLSE",
             title: "Liked Songs",
             thumbnailURL: nil,
             tracks: tracks
         )
+        LibraryStore.shared.setLikedSongsForWatch(tracks)
     }
 
     private func fetchRecent() async {

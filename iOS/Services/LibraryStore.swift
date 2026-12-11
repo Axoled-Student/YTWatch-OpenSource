@@ -16,6 +16,10 @@ final class LibraryStore: ObservableObject {
 
     /// Throttle auto-refreshes — prevents view re-appearances from constantly stomping library
     private var lastRefreshAt: Date?
+    private var likedPlaylist: Playlist?
+    private var refreshedPlaylists: [Playlist] = []
+    private var watchLibraryEpoch = UUID()
+    private(set) var watchSnapshot: OnlineLibrarySnapshot?
     private static let refreshCooldown: TimeInterval = 300 // 5 minutes
 
     init() { loadFromDisk() }
@@ -36,6 +40,8 @@ final class LibraryStore: ObservableObject {
         error = nil
         lastRefreshAt = Date()
         async let songsTask: Void = fetchLibrarySongs()
+        let epoch = watchLibraryEpoch
+        async let likedTask = try? YTMusicClient.shared.fetchLikedSongs()
         do {
             let shells = try await YTMusicClient.shared.fetchLibraryPlaylists()
             // Preserve existing playlist order — only add new playlists at the end.
@@ -58,13 +64,41 @@ final class LibraryStore: ObservableObject {
             }
             playlists = updated
             await fetchTracksInBackground(for: shells)
+            if epoch == watchLibraryEpoch, !Task.isCancelled { refreshedPlaylists = playlists }
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
         }
         _ = await songsTask
+        let liked = await likedTask
+        if let liked, epoch == watchLibraryEpoch, !Task.isCancelled {
+            setLikedSongsForWatch(liked)
+        } else if epoch == watchLibraryEpoch, !Task.isCancelled {
+            publishWatchLibrary()
+        }
         saveToDisk()
         Task { await WatchSyncManager.shared.repairArtistNames() }
+    }
+
+    func setLikedSongsForWatch(_ tracks: [Track]) {
+        guard YTMusicClient.shared.isAuthenticated else { return }
+        likedPlaylist = Playlist(id: "VLLM", title: "Liked Songs", thumbnailURL: tracks.first?.thumbnailURL, tracks: tracks)
+        publishWatchLibrary()
+    }
+
+    func clearWatchLibrary() {
+        watchLibraryEpoch = UUID()
+        likedPlaylist = nil
+        refreshedPlaylists = []
+        lastRefreshAt = nil
+        publishWatchLibrary()
+    }
+
+    private func publishWatchLibrary() {
+        let items = (likedPlaylist.map { [$0] } ?? []) + refreshedPlaylists.filter { !["LM", "VLLM"].contains($0.id) }
+        if watchSnapshot?.playlists == items { return }
+        watchSnapshot = OnlineLibrarySnapshot(revision: Date(), playlists: items)
+        WatchSyncManager.shared.pushOnlineLibrary()
     }
 
     private func fetchLibrarySongs() async {
@@ -76,16 +110,21 @@ final class LibraryStore: ObservableObject {
         let maxConcurrent = 4
         var playlistsToAutoUpdate: [(Playlist, [Track])] = []
 
-        await withTaskGroup(of: (String, [Track]).self) { group in
-            for (i, playlist) in shells.enumerated() {
-                if i >= maxConcurrent { _ = await group.next() }
-                group.addTask {
-                    let tracks = (try? await YTMusicClient.shared.fetchPlaylistTracks(playlistId: playlist.id)) ?? []
-                    return (playlist.id, tracks)
-                }
+        await withTaskGroup(of: (String, [Track]?).self) { group in
+            let fetch: @Sendable (Playlist) async -> (String, [Track]?) = { playlist in
+                let tracks = try? await YTMusicClient.shared.fetchPlaylistTracks(playlistId: playlist.id)
+                return (playlist.id, tracks)
             }
-            for await (id, tracks) in group {
-                if let idx = updated.firstIndex(where: { $0.id == id }) {
+            var remaining = shells.makeIterator()
+            for _ in 0..<maxConcurrent {
+                guard let playlist = remaining.next() else { break }
+                group.addTask { await fetch(playlist) }
+            }
+            while let (id, tracks) = await group.next() {
+                if let playlist = remaining.next() {
+                    group.addTask { await fetch(playlist) }
+                }
+                if let tracks, let idx = updated.firstIndex(where: { $0.id == id }) {
                     let oldTracks = updated[idx].tracks
                     updated[idx].tracks = tracks
 

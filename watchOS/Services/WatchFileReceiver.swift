@@ -22,6 +22,11 @@ final class WatchFileReceiver: NSObject, ObservableObject {
     static let shared = WatchFileReceiver()
 
     @Published var playlists: [Playlist] = []
+    @Published private(set) var onlinePlaylists: [Playlist] = []
+    private var onlineLibraryRevision = Date.distantPast
+    private var onlineLibraryURL: URL {
+        fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("online-library.json")
+    }
     @Published var receivingCount = 0
     @Published var syncingPlaylistName: String? = nil
     @Published var syncedTrackCount = 0
@@ -58,6 +63,25 @@ final class WatchFileReceiver: NSObject, ObservableObject {
 
     private static var fm: FileManager { .default }
 
+    func personalizedSearch(_ request: WatchSearchProxy.Request) async -> Data? {
+        guard WCSession.isSupported() else { return nil }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isReachable else {
+            WatchDiagnostics.shared.log("search proxy: iPhone unreachable")
+            return nil
+        }
+        guard let data = request.encoded() else { return nil }
+        let reply = await WatchSearchProxy.reply { complete in
+            session.sendMessage([WatchSearchProxy.messageKey: data], replyHandler: { @Sendable message in
+                complete(message[WatchSearchProxy.messageKey] as? Data)
+            }, errorHandler: { @Sendable _ in complete(nil) })
+        }
+        if !Task.isCancelled {
+            WatchDiagnostics.shared.log(reply == nil ? "search proxy: no personalized reply" : "search proxy: personalized reply")
+        }
+        return reply
+    }
+
     override init() {
         super.init()
         // Activate first. Activation is asynchronous, and it is what lets a crash report
@@ -70,6 +94,7 @@ final class WatchFileReceiver: NSObject, ObservableObject {
             WCSession.default.activate()
         }
         createDirectories()
+        if let data = try? Data(contentsOf: onlineLibraryURL) { receiveOnlineLibrary(data) }
         loadPlaylistsFromDisk()
         // Merge any pre-existing duplicate playlists by title (one-time cleanup on launch)
         let beforeCount = playlists.count
@@ -83,6 +108,14 @@ final class WatchFileReceiver: NSObject, ObservableObject {
         }
         refreshAvailable()
         validateDownloadsOnLaunch()
+    }
+
+    private func receiveOnlineLibrary(_ data: Data) {
+        guard let snapshot = try? OnlineLibrarySnapshot.decode(data),
+              snapshot.revision > onlineLibraryRevision else { return }
+        onlineLibraryRevision = snapshot.revision
+        onlinePlaylists = snapshot.playlists
+        try? data.write(to: onlineLibraryURL, options: .atomic)
     }
 
     // MARK: - Launch Validation & Self-Heal
@@ -999,6 +1032,12 @@ extension WatchFileReceiver: WCSessionDelegate {
     // Receive audio or thumbnail file
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         let fileURL = file.fileURL
+        if file.metadata?[OnlineLibrarySnapshot.key] as? Bool == true {
+            if let data = try? Data(contentsOf: fileURL) {
+                Task { @MainActor in self.receiveOnlineLibrary(data) }
+            }
+            return
+        }
         let metaData: Data? = file.metadata.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
         let isThumbnail = (file.metadata?["isThumbnail"] as? Bool) == true
 
@@ -1144,6 +1183,12 @@ extension WatchFileReceiver: WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if let compressed = userInfo[OnlineLibrarySnapshot.key] as? Data {
+            if let data = (try? (compressed as NSData).decompressed(using: .zlib)) as Data? {
+                Task { @MainActor in self.receiveOnlineLibrary(data) }
+            }
+            return
+        }
         if let url = userInfo[ResolverSettings.messageKey] as? String {
             let date = userInfo[ResolverSettings.timestampKey] as? Double
             Task { @MainActor in ResolverSettings.shared.receive(url: url, date: date) }

@@ -45,7 +45,10 @@ enum AudioOutputMode: String {
     case headphones, speaker
 
     var label: String { self == .speaker ? "Watch Speaker" : "Headphones" }
-    var sfSymbol: String { self == .speaker ? "speaker.wave.2.fill" : "headphones" }
+    var sfSymbol: String {
+        if self == .speaker { return "speaker.wave.2.fill" }
+        return UIImage(systemName: "airpods") != nil ? "airpods" : "headphones"
+    }
 }
 
 struct RecentPlay: Codable, Identifiable {
@@ -85,6 +88,8 @@ final class WatchPlayer: ObservableObject {
     }
     @Published private(set) var outputMode: AudioOutputMode =
         AudioOutputMode(rawValue: UserDefaults.standard.string(forKey: "audioOutputMode") ?? "") ?? .headphones
+    @Published private(set) var activeAudioOutput: AudioOutputMode?
+    private var audioOutputRevision = 0
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
     @Published var error: String?
@@ -109,7 +114,7 @@ final class WatchPlayer: ObservableObject {
     @Published var autoQueueOnline = UserDefaults.standard.object(forKey: "autoQueueOnline") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(autoQueueOnline, forKey: "autoQueueOnline")
-            guard onlineResolver != nil else { return }
+            guard radioSeed != nil else { return }
             if autoQueueOnline {
                 queue.append(suspendedOnlineIndices)
                 suspendedOnlineIndices = []
@@ -129,6 +134,10 @@ final class WatchPlayer: ObservableObject {
     @Published private(set) var artworkRevision = 0
     private var onlineResolver: MusicResolver?
     private var onlineCandidates: [Track] = []
+    private var radioSeed: String?
+    private var radioCursor = YouTubeMusicCatalog.RadioCursor()
+    private var radioPending: [Track] = []
+    private var radioFailed = false
     private var suspendedOnlineIndices: [Int] = []
     private var relatedQueries: Set<String> = []
     private var refillTask: Task<Void, Never>?
@@ -196,6 +205,7 @@ final class WatchPlayer: ObservableObject {
 
     func configureAudioSession() {
         applySessionCategory()
+        updateActiveAudioOutput()
         setupRemoteControls()
         setupInterruptionHandling()
         setupRouteChangeHandling()
@@ -215,26 +225,42 @@ final class WatchPlayer: ObservableObject {
         }
     }
 
+    func toggleAudioOutput() {
+        let current = activeAudioOutput ?? outputMode
+        setOutputMode(current == .speaker ? .headphones : .speaker, activateWhenPaused: true)
+    }
+
     /// Switch between headphones and the built-in speaker, keeping the current track.
-    func setOutputMode(_ mode: AudioOutputMode) {
-        guard mode != outputMode else { return }
+    func setOutputMode(_ mode: AudioOutputMode, activateWhenPaused: Bool = false) {
+        guard mode != outputMode || activateWhenPaused else { return }
         WatchDiagnostics.shared.log("output mode -> \(mode.rawValue)")
         let wasPlaying = isPlaying
         if wasPlaying { pause() }
+        audioOutputRevision += 1
         outputMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "audioOutputMode")
         cancelActivationTimeout()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         sessionActivated = false
         applySessionCategory()
+        updateActiveAudioOutput()
         haptic(.click)
         if mode == .headphones { SpeakerRuntime.shared.stop() }
-        if volumeBoost != .off, currentTrack != nil {
+        if volumeBoost != .off, currentTrack != nil, currentStreamURL == nil {
             // The loaded file is the boosted copy or the original; switch to the other.
             isPlaying = wasPlaying
             refreshBoostForCurrentTrack()
         } else if wasPlaying {
             play()
+        } else if activateWhenPaused {
+            activateAudioSession { [weak self] success, _ in
+                guard let self else { return }
+                if success {
+                    self.sessionActivated = true
+                } else if self.outputMode == .headphones {
+                    self.error = "Connect Bluetooth headphones to use this output."
+                }
+            }
         }
         WidgetPublisher.shared.schedule()
     }
@@ -355,6 +381,7 @@ final class WatchPlayer: ObservableObject {
         if outputMode == .speaker {
             do {
                 try session.setActive(true)
+                updateActiveAudioOutput()
                 completion(true, nil)
             } catch {
                 completion(false, error)
@@ -363,8 +390,13 @@ final class WatchPlayer: ObservableObject {
         }
         // This legacy API calls back off the main actor. Without @Sendable, Swift 6
         // inherits this method's actor and traps before the Task can dispatch to it.
-        session.activate(options: []) { @Sendable success, activationError in
-            Task { @MainActor in completion(success, activationError) }
+        let revision = audioOutputRevision
+        session.activate(options: []) { @Sendable [weak self] success, activationError in
+            Task { @MainActor in
+                guard let self, self.audioOutputRevision == revision else { return }
+                self.updateActiveAudioOutput()
+                completion(success, activationError)
+            }
         }
     }
 
@@ -383,6 +415,7 @@ final class WatchPlayer: ObservableObject {
         // watching: playback would die silently showing the new track's title. Time it out.
         startActivationTimeout(generation: generation)
         WatchDiagnostics.shared.log("  activating audio session")
+        let revision = audioOutputRevision
         activateAudioSession { [weak self] success, activationError in
             guard let self, self.playbackGeneration == generation else { return }
             guard success else {
@@ -392,7 +425,8 @@ final class WatchPlayer: ObservableObject {
                     print("[Player] Activation retry \(self.activationRetryCount)/\(Self.maxActivationRetries)")
                     Task { @MainActor [weak self] in
                         try? await Task.sleep(nanoseconds: delay)
-                        guard let self, self.playbackGeneration == generation else { return }
+                        guard let self, self.playbackGeneration == generation,
+                              self.audioOutputRevision == revision else { return }
                         self.activateSessionAndPlay(url: url, generation: generation)
                     }
                 } else {
@@ -479,14 +513,27 @@ final class WatchPlayer: ObservableObject {
         resetOnlineQueue()
         onlineResolver = resolver
         onlineCandidates = results
+        radioSeed = track.videoId
         isShuffled = false
         repeatMode = .none
         consecutiveFailures = 0
         playbackWatchdog.userTookControl()
-        let next = autoQueueOnline ? StreamingQueue.additions(from: results, excluding: [track.videoId], limit: 12) : []
-        currentPlaylist = Playlist(id: "__online_search__", title: "Online Search", thumbnailURL: nil, tracks: [track] + next)
+        currentPlaylist = Playlist(id: "__online_search__", title: "Radio", thumbnailURL: nil, tracks: [track])
         buildQueue(startingAt: 0)
         playTrack(at: 0)
+    }
+
+    func playOnlinePlaylist(_ playlist: Playlist, at index: Int, resolver: MusicResolver) {
+        guard playlist.tracks.indices.contains(index) else { return }
+        resetOnlineQueue()
+        onlineResolver = resolver
+        isShuffled = false
+        repeatMode = .none
+        consecutiveFailures = 0
+        playbackWatchdog.userTookControl()
+        currentPlaylist = playlist
+        buildQueue(startingAt: index)
+        playTrack(at: index)
     }
 
     private func resetOnlineQueue() {
@@ -495,15 +542,45 @@ final class WatchPlayer: ObservableObject {
         waitingForRefill = false
         onlineResolver = nil
         onlineCandidates = []
+        radioSeed = nil
+        radioCursor = YouTubeMusicCatalog.RadioCursor()
+        radioPending = []
+        radioFailed = false
         suspendedOnlineIndices = []
         relatedQueries = []
     }
 
     private func extendOnlineQueueIfNeeded() {
         guard autoQueueOnline, let resolver = onlineResolver, let track = currentTrack,
-              queue.upNext(limit: 3).count < 3 else { return }
+              let seed = radioSeed, queue.upNext(limit: 3).count < 3, refillTask == nil else { return }
+        if !radioPending.isEmpty {
+            appendOnlineCandidates(radioPending)
+            let queued = Set(currentPlaylist?.tracks.map(\.videoId) ?? [])
+            radioPending.removeAll { queued.contains($0.videoId) }
+            if queue.upNext(limit: 3).count >= 3 { return }
+        }
+        if !radioFailed, radioCursor.hasMore {
+            let continuation = radioCursor.continuation
+            refillTask = Task { [weak self] in
+                let page = try? await YouTubeMusicCatalog().radio(seed: seed, continuation: continuation)
+                guard let self, !Task.isCancelled else { return }
+                self.refillTask = nil
+                if let page {
+                    self.radioCursor.consume(page)
+                    let queued = self.currentPlaylist?.tracks.map(\.videoId) ?? []
+                    self.radioPending = StreamingQueue.additions(from: page.tracks, excluding: Set(queued), limit: page.tracks.count)
+                    // A duplicate-only page still consumes its token; do not leave an ended track waiting.
+                    if self.radioPending.isEmpty { self.radioFailed = true }
+                } else {
+                    self.radioFailed = true
+                }
+                self.extendOnlineQueueIfNeeded()
+                self.resumeAfterRefillIfNeeded()
+            }
+            return
+        }
         appendOnlineCandidates(onlineCandidates)
-        guard queue.upNext(limit: 3).count < 3, refillTask == nil else { return }
+        guard queue.upNext(limit: 3).count < 3 else { return }
         // This resolver has no related endpoint or pagination; search by artist once per queue.
         let query = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, relatedQueries.insert(query.lowercased()).inserted else { return }
@@ -512,11 +589,14 @@ final class WatchPlayer: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             self.refillTask = nil
             if let results { self.appendOnlineCandidates(results) }
-            if self.waitingForRefill {
-                self.waitingForRefill = false
-                if self.isPlaying { self.advanceQueue(forward: true, reason: "online queue refilled") }
-            }
+            self.resumeAfterRefillIfNeeded()
         }
+    }
+
+    private func resumeAfterRefillIfNeeded() {
+        guard waitingForRefill, refillTask == nil || !queue.upNext(limit: 1).isEmpty else { return }
+        waitingForRefill = false
+        if isPlaying { advanceQueue(forward: true, reason: "online queue refilled") }
     }
 
     private func appendOnlineCandidates(_ candidates: [Track]) {
@@ -805,7 +885,7 @@ final class WatchPlayer: ObservableObject {
     private func buildQueue(startingAt index: Int) {
         let avail = currentPlaylist.map { availableIndices(in: $0) } ?? []
         queue.build(availableIndices: avail, startAt: index, shuffled: isShuffled, using: &rng)
-        if onlineResolver != nil, !autoQueueOnline { queue.trimUpcoming() }
+        if radioSeed != nil, !autoQueueOnline { queue.trimUpcoming() }
     }
 
     private func advanceQueue(forward: Bool, reason: String = "unspecified") {
@@ -1559,6 +1639,19 @@ final class WatchPlayer: ObservableObject {
 
     // MARK: - Route Change Handling
 
+    private func updateActiveAudioOutput() {
+        let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+        let output: AudioOutputMode?
+        if ports.contains(where: { [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .headphones].contains($0) }) {
+            output = .headphones
+        } else if ports.contains(.builtInSpeaker) {
+            output = .speaker
+        } else {
+            output = nil
+        }
+        if activeAudioOutput != output { activeAudioOutput = output }
+    }
+
     private func setupRouteChangeHandling() {
         NotificationCenter.default.addObserver(
             self,
@@ -1569,11 +1662,12 @@ final class WatchPlayer: ObservableObject {
     }
 
     @objc private nonisolated func handleRouteChange(_ notification: Notification) {
-        guard let info = notification.userInfo,
-              let reasonValue = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
-              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else { return }
+        let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+            .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
 
         Task { @MainActor in
+            self.updateActiveAudioOutput()
+            guard let reason else { return }
             switch reason {
             case .oldDeviceUnavailable where self.outputMode == .headphones:
                 // Headphones gone — pause so nothing is lost, but remember it was the route,

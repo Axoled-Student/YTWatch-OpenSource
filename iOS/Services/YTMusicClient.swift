@@ -116,6 +116,7 @@ final class YTMusicClient: NSObject, ObservableObject {
         KeychainHelper.delete(key: "ytm_cookies")
         UserDefaults.standard.removeObject(forKey: "ytm_display_name")
         isAuthenticated = false
+        LibraryStore.shared.clearWatchLibrary()
     }
 
     // Fetches the signed-in account name to confirm cookies are valid.
@@ -174,11 +175,6 @@ final class YTMusicClient: NSObject, ObservableObject {
 
     // MARK: - API
 
-    struct SearchResults {
-        var songs: [Track] = []
-        var albums: [Playlist] = []
-    }
-
     struct HomeFeedSection: Identifiable {
         let id = UUID()
         let title: String
@@ -186,33 +182,16 @@ final class YTMusicClient: NSObject, ObservableObject {
         var tracks: [Track]
     }
 
-    // ytmusicapi's filter params. Since 2026 an unfiltered search returns itemSectionRenderer
-    // blocks the parser can't read; filtered searches still return one ordered musicShelfRenderer.
-    private static let songsFilter = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
-    private static let albumsFilter = "EgWKAQIYAWoMEA4QChADEAQQCRAF"
-
-    func search(query: String) async throws -> SearchResults {
-        async let songsData = ytmRequest(endpoint: "search", body: ["query": query, "params": Self.songsFilter])
-        async let albumsData = ytmRequest(endpoint: "search", body: ["query": query, "params": Self.albumsFilter])
-        let songItems = Self.searchShelfItems(try await songsData)
-        let albumItems = Self.searchShelfItems((try? await albumsData) ?? Data())
-
-        var seen = Set<String>()
-        let songs = songItems.compactMap { parseTrackRenderer($0) }.filter { seen.insert($0.id).inserted }
-        let albums = albumItems.compactMap { parseAlbumFromResponsiveRenderer($0) }.filter { seen.insert($0.id).inserted }
-        return SearchResults(songs: songs, albums: albums)
+    func search(query: String, filter: YouTubeMusicCatalog.Filter) async throws -> [YouTubeMusicCatalog.Result] {
+        try await YouTubeMusicCatalog().search(query, filter: filter)
     }
 
-    /// musicResponsiveListItemRenderers of a filtered search, in YouTube's ranking order.
-    nonisolated static func searchShelfItems(_ data: Data) -> [[String: Any]] {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tabs = ((json["contents"] as? [String: Any])?["tabbedSearchResultsRenderer"] as? [String: Any])?["tabs"] as? [[String: Any]],
-              let sections = ((((tabs.first?["tabRenderer"] as? [String: Any])?["content"] as? [String: Any])?["sectionListRenderer"] as? [String: Any])?["contents"] as? [[String: Any]])
-        else { return [] }
-        return sections
-            .compactMap { ($0["musicShelfRenderer"] as? [String: Any])?["contents"] as? [[String: Any]] }
-            .flatMap { $0 }
-            .compactMap { $0["musicResponsiveListItemRenderer"] as? [String: Any] }
+    func personalizedSearch(_ request: WatchSearchProxy.Request) async throws -> [YouTubeMusicCatalog.Result]? {
+        guard isAuthenticated else { return nil }
+        let body = YouTubeMusicCatalog.searchBody(request.query, filter: request.filter)
+        let data = try await ytmRequest(endpoint: "search", body: body, timeout: 3.5)
+        guard isAuthenticated else { return nil }
+        return try YouTubeMusicCatalog.parseSearch(data)
     }
 
     func fetchHomeFeed() async throws -> [Playlist] {
@@ -690,9 +669,10 @@ final class YTMusicClient: NSObject, ObservableObject {
 
     // MARK: - HTTP
 
-    private func ytmRequest(endpoint: String, body: [String: Any]) async throws -> Data {
+    private func ytmRequest(endpoint: String, body: [String: Any], timeout: TimeInterval? = nil) async throws -> Data {
         let url = URL(string: "https://music.youtube.com/youtubei/v1/\(endpoint)?prettyPrint=false")!
         var request = URLRequest(url: url)
+        if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("*/*", forHTTPHeaderField: "Accept")
@@ -773,25 +753,7 @@ final class YTMusicClient: NSObject, ObservableObject {
     }
 
     private func ytmContext() -> [String: Any] {
-        let datePart = {
-            let f = DateFormatter()
-            f.dateFormat = "yyyyMMdd"
-            f.timeZone = TimeZone(identifier: "UTC")
-            return f.string(from: Date())
-        }()
-        var client: [String: Any] = [
-            "clientName": "WEB_REMIX",
-            "clientVersion": "1.\(datePart).01.00",
-            "hl": "en",
-            "gl": Locale.current.region?.identifier ?? "US",  // charts/new releases follow the phone's region
-            "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36,gzip(gfe)"
-        ]
-        if !visitorData.isEmpty { client["visitorData"] = visitorData }
-        return [
-            "client": client,
-            "user": ["lockedSafetyMode": false],
-            "request": ["useSsl": true, "internalExperimentFlags": [Any]()]
-        ]
+        YouTubeMusicCatalog.context(visitorData: visitorData)
     }
 
     // MARK: - Audio streaming (JavaScriptCore — handles 2025 player cipher + n-param)
@@ -1668,46 +1630,6 @@ final class YTMusicClient: NSObject, ObservableObject {
     }
 
     // MARK: - Parsing
-
-    // Parse album from musicResponsiveListItemRenderer (used in search results for albums)
-    private func parseAlbumFromResponsiveRenderer(_ r: [String: Any]) -> Playlist? {
-        // Check if this item navigates to an album browse page
-        var browseId: String?
-        if let nav = r["navigationEndpoint"] as? [String: Any],
-           let browse = nav["browseEndpoint"] as? [String: Any],
-           let bid = browse["browseId"] as? String,
-           (bid.hasPrefix("MPRE") || bid.hasPrefix("OLAK")) {
-            browseId = bid
-        }
-        // Also check overlay for browse endpoint
-        if browseId == nil,
-           let overlay = r["overlay"] as? [String: Any],
-           let overlayRenderer = overlay["musicItemThumbnailOverlayRenderer"] as? [String: Any],
-           let content = overlayRenderer["content"] as? [String: Any],
-           let playBtn = content["musicPlayButtonRenderer"] as? [String: Any],
-           let nav = playBtn["playNavigationEndpoint"] as? [String: Any],
-           let watch = nav["watchPlaylistEndpoint"] as? [String: Any],
-           let pid = watch["playlistId"] as? String {
-            browseId = pid
-        }
-        guard let bid = browseId else { return nil }
-
-        guard let columns = r["flexColumns"] as? [[String: Any]] else { return nil }
-        let col0 = columns[safe: 0]?["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any]
-        let titleRuns = (col0?["text"] as? [String: Any])?["runs"] as? [[String: Any]]
-        guard let title = titleRuns?.first?["text"] as? String else { return nil }
-
-        let col1 = columns[safe: 1]?["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any]
-        let subtitleRuns = (col1?["text"] as? [String: Any])?["runs"] as? [[String: Any]]
-        let subtitle = subtitleRuns?.compactMap { $0["text"] as? String }.joined()
-
-        let thumbRenderer = (r["thumbnail"] as? [String: Any])?["musicThumbnailRenderer"] as? [String: Any]
-        let thumbObj = thumbRenderer?["thumbnail"] as? [String: Any]
-        let thumbnailURL = (thumbObj?["thumbnails"] as? [[String: Any]])?.last?["url"] as? String
-
-        let pid = bid.hasPrefix("VL") ? String(bid.dropFirst(2)) : bid
-        return Playlist(id: pid, title: title, subtitle: subtitle, thumbnailURL: thumbnailURL, tracks: [])
-    }
 
     private func parsePlaylistsFromBrowse(_ data: Data) throws -> [Playlist] {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {

@@ -2,10 +2,12 @@ import SwiftUI
 
 struct WatchSearchView: View {
     @ObservedObject private var settings = ResolverSettings.shared
-    @ObservedObject private var receiver = WatchFileReceiver.shared
     @ObservedObject private var player = WatchPlayer.shared
     @State private var text = ""
-    @State private var results: [Track] = []
+    @State private var results: [YouTubeMusicCatalog.Result] = []
+    @State private var filter: YouTubeMusicCatalog.Filter = .all
+    @State private var usingFallback = false
+    @State private var personalized = false
     @State private var loading = false
     @State private var failed = false
     @State private var retry = 0
@@ -14,38 +16,45 @@ struct WatchSearchView: View {
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        List {
-            TextField("Songs or artists", text: $text)
-                .accessibilityIdentifier("watchMusicSearch")
-            if query.isEmpty {
-                Label("Find music on your Watch", systemImage: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-            } else if loading {
-                ProgressView("Searching…")
-            } else if failed {
-                Button("Search failed. Retry") { retry += 1 }
-            } else if results.isEmpty {
-                Text("No songs found").foregroundStyle(.secondary)
-            } else {
-                ForEach(results) { track in
-                    Button {
-                        player.playOnline(track, from: results, resolver: settings.resolver)
-                        showPlayer = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "play.circle.fill")
-                                .foregroundStyle(Color.ytRed)
-                            VStack(alignment: .leading) {
-                                Text(track.title).lineLimit(2)
-                                Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 5) {
+                TextField("Search music", text: $text)
+                    .font(.footnote)
+                    .padding(.horizontal, 6)
+                    .accessibilityIdentifier("watchMusicSearch")
+                if !query.isEmpty {
+                    filterChips
+                }
+                if loading {
+                    ProgressView("Searching…")
+                } else if failed {
+                    Button("Search failed. Retry") { retry += 1 }
+                } else if !query.isEmpty {
+                    if usingFallback {
+                        Text("Resolver songs only").font(.caption2).foregroundStyle(.secondary)
+                    } else if personalized {
+                        Text("Personalized via iPhone").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if results.isEmpty {
+                        Text("No results").foregroundStyle(.secondary)
+                    }
+                    ForEach(results) { result in
+                        if let track = result.track {
+                            Button {
+                                player.playOnline(track, from: results.compactMap(\.track), resolver: settings.resolver)
+                                showPlayer = true
+                            } label: {
+                                resultCard(result)
                             }
-                            Spacer(minLength: 0)
-                            CacheIndicator(track: track)
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("onlineTrack-\(track.videoId)")
+                        } else {
+                            resultCard(result)
                         }
                     }
-                    .accessibilityIdentifier("onlineTrack-\(track.videoId)")
                 }
             }
+            .padding(.horizontal, 8)
         }
         .navigationTitle("Search")
         .navigationDestination(isPresented: $showPlayer) { NowPlayingScreen() }
@@ -57,16 +66,35 @@ struct WatchSearchView: View {
                 }
             }
         }
-        .task(id: SearchRequest(query: query, baseURL: settings.baseURL, retry: retry)) {
+        .task(id: SearchRequest(query: query, baseURL: settings.baseURL, filter: filter, retry: retry)) {
             let requested = query
             let resolver = settings.resolver
+            let requestedFilter = filter
             results = []
             failed = false
+            usingFallback = false
+            personalized = false
             loading = !requested.isEmpty
             guard !requested.isEmpty else { return }
             do {
                 try await Task.sleep(for: .milliseconds(300))
-                let found = try await resolver.search(requested)
+                let found: [YouTubeMusicCatalog.Result]
+                do {
+                    let request = WatchSearchProxy.Request(query: requested, filter: requestedFilter)
+                    let result = try await WatchSearchProxy.search(
+                        phone: { await WatchFileReceiver.shared.personalizedSearch(request) },
+                        anonymous: { try await YouTubeMusicCatalog().search(requested, filter: requestedFilter) }
+                    )
+                    try Task.checkCancellation()
+                    found = result.results
+                    personalized = result.personalized
+                } catch {
+                    try Task.checkCancellation()
+                    let fallback = try await resolver.search(requested)
+                    try Task.checkCancellation()
+                    usingFallback = true
+                    found = fallback.map(YouTubeMusicCatalog.Result.init(track:))
+                }
                 try Task.checkCancellation()
                 results = found
                 loading = false
@@ -78,9 +106,73 @@ struct WatchSearchView: View {
         }
     }
 
+    private var filterChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(YouTubeMusicCatalog.Filter.allCases, id: \.self) { item in
+                    Button { filter = item } label: {
+                        Text(item.rawValue)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(filter == item ? Color.white : Color.white.opacity(0.15), in: Capsule())
+                            .foregroundStyle(filter == item ? Color.black : Color.white)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(filter == item ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private func resultCard(_ result: YouTubeMusicCatalog.Result) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if result.top {
+                Text("Top result").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            resultRow(result)
+        }
+        .padding(5)
+        .background(.white.opacity(result.top ? 0.14 : 0.06), in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+    }
+
+    private func resultRow(_ result: YouTubeMusicCatalog.Result) -> some View {
+        HStack(spacing: 7) {
+            thumbnail(for: result)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(result.title)
+                    .font(result.top ? .headline : .subheadline)
+                    .lineLimit(2)
+                Text(result.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if let track = result.track { CacheIndicator(track: track) }
+        }
+    }
+
+    private func thumbnail(for result: YouTubeMusicCatalog.Result) -> some View {
+        let size: CGFloat = result.top ? 42 : 28
+        return AsyncImage(url: result.thumbnailURL.flatMap { URL(string: $0) }) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Image(systemName: "music.note")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.quaternary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .accessibilityHidden(true)
+    }
+
     private struct SearchRequest: Hashable {
         let query: String
         let baseURL: URL
+        let filter: YouTubeMusicCatalog.Filter
         let retry: Int
     }
 }
@@ -122,7 +214,7 @@ struct WatchStreamingSettings: View {
     }
 }
 
-private struct WatchQualityPicker: View {
+struct WatchQualityPicker: View {
     @ObservedObject private var settings = ResolverSettings.shared
     @State private var formats: [ResolverFormat] = []
     @State private var status = ""

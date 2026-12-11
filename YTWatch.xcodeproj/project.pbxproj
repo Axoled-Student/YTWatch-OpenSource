@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		017588461CCAC7C2B98A6125 /* WatchSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 832DA4CEC937417C57E9E89B /* WatchSearchView.swift */; };
 		03601AF1CD250E60E066001B /* Playlist.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1AB568EAD46B5754B8614B6 /* Playlist.swift */; };
+		03B0CB36F5A3FE7D7972C1F4 /* YouTubeMusicCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F9D22ED274B35804384CF70 /* YouTubeMusicCatalog.swift */; };
 		07A986E5E5223CEB6CBD8B66 /* ArtistIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A0D24843FC38C45B26FEC8F /* ArtistIndex.swift */; };
 		0BECE06888AC3BF655BAE663 /* Playlist.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1AB568EAD46B5754B8614B6 /* Playlist.swift */; };
 		0C0A0B8E138B2F2AF2B51CB1 /* WatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 346FF76E5A956D803B4E7C7A /* WatchApp.swift */; };
@@ -54,6 +55,7 @@
 		A8975B082BF76A7A0853C6DF /* PlaybackWatchdog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00FD80FA0FD42D9C5D3F445F /* PlaybackWatchdog.swift */; };
 		B051AA0B0A41B007F46FC035 /* AuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74AD30716E852F22A7C97DFE /* AuthView.swift */; };
 		B055738BF39CB16E101B2034 /* WatchFileReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1FBA72831E785A4D087D397 /* WatchFileReceiver.swift */; };
+		B13F623A27DB7BB60C8F543C /* YouTubeMusicCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F9D22ED274B35804384CF70 /* YouTubeMusicCatalog.swift */; };
 		B15AF3BD77A71CFA9E3C1934 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3DDB81D7319D6856EF24414 /* Theme.swift */; };
 		B7AA014D1886782F9D4A5549 /* AudioDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = E518DD6407B9B7C0EC3C8F1C /* AudioDownloader.swift */; };
 		C02B06299B3F42F47FA21422 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9279A4B5BDFF8E10380AF26B /* SwiftUI.framework */; };
@@ -61,6 +63,7 @@
 		C0EB9CAE61652F648C714B64 /* ResolverSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60515BDB8FA3AF9C73B20510 /* ResolverSettings.swift */; };
 		C4DD4EE7C66370CA70CE53EE /* YTWatch Watch App.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = AC557CF97EF6C23FA4FD3E1B /* YTWatch Watch App.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C55DBE539B8C868304C4D51A /* ArtistListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 061DFB1437C9004B0C870FC0 /* ArtistListView.swift */; };
+		C58574783A8BA10F311293F8 /* OnlineLibrarySnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 432A3D4C6686F75ED08CE86B /* OnlineLibrarySnapshot.swift */; };
 		CB0B01181D52A3615227A734 /* MusicResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D1B4B49E714A7D466348F0 /* MusicResolver.swift */; };
 		CD95162A52105AE3EB774310 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3DDB81D7319D6856EF24414 /* Theme.swift */; };
 		D18A15DBDEEA621C7E5DA159 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5147BFC04F2B38820EA9212 /* LibraryView.swift */; };
@@ -75,6 +78,7 @@
 		F1D3949078449D1312064E75 /* WatchCrashReporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24DC35BDC68604147AA69D2F /* WatchCrashReporter.swift */; };
 		F3D59FDACC78173C58416747 /* YTWatchWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6846E3FCD44496E55A4F9B20 /* YTWatchWidgets.swift */; };
 		F659BFE3B5DEB522445B4B00 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 339F900F6775E4E4CE9F11E6 /* WidgetKit.framework */; };
+		F933D95FDA953D4FD75AE0B6 /* OnlineLibrarySnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 432A3D4C6686F75ED08CE86B /* OnlineLibrarySnapshot.swift */; };
 		F9F924D64059EFC7DD3E93EA /* PlaybackQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C03C258165F72071B8FD365 /* PlaybackQueue.swift */; };
 		FCD80C55BBDAC570776EEEF5 /* ForYouView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 557111319ED3FF3B6D01FB88 /* ForYouView.swift */; };
 /* End PBXBuildFile section */
@@ -134,6 +138,7 @@
 		346FF76E5A956D803B4E7C7A /* WatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchApp.swift; sourceTree = "<group>"; };
 		35A2715F2B0DC45B6682B1E8 /* WidgetPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetPublisher.swift; sourceTree = "<group>"; };
 		3B30DDF4D35160407C00C07A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		432A3D4C6686F75ED08CE86B /* OnlineLibrarySnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineLibrarySnapshot.swift; sourceTree = "<group>"; };
 		4580F7CA038CF86CA4DBA2FB /* TrackListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackListView.swift; sourceTree = "<group>"; };
 		4FD54B0BD7691A9980B56B7D /* AppVersion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppVersion.swift; sourceTree = "<group>"; };
 		51F6DE7A25BF24EA59E75BB5 /* SpeakerRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeakerRuntime.swift; sourceTree = "<group>"; };
@@ -146,6 +151,7 @@
 		64C6D2A2D7CEEBABB42D57F8 /* NowPlayingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingView.swift; sourceTree = "<group>"; };
 		6846E3FCD44496E55A4F9B20 /* YTWatchWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YTWatchWidgets.swift; sourceTree = "<group>"; };
 		6F6ACB4AC24B6431D70A9B37 /* Track.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Track.swift; sourceTree = "<group>"; };
+		6F9D22ED274B35804384CF70 /* YouTubeMusicCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeMusicCatalog.swift; sourceTree = "<group>"; };
 		74AD30716E852F22A7C97DFE /* AuthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthView.swift; sourceTree = "<group>"; };
 		7846728B0949FF7FF53B2FB7 /* StallDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StallDetector.swift; sourceTree = "<group>"; };
 		832DA4CEC937417C57E9E89B /* WatchSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSearchView.swift; sourceTree = "<group>"; };
@@ -213,11 +219,13 @@
 				FB604CB8832FC8D2EC1EDCAF /* EndOfItemDetector.swift */,
 				5541D812330A1CCA4A90B762 /* LibraryReconciler.swift */,
 				A0D1B4B49E714A7D466348F0 /* MusicResolver.swift */,
+				432A3D4C6686F75ED08CE86B /* OnlineLibrarySnapshot.swift */,
 				1C03C258165F72071B8FD365 /* PlaybackQueue.swift */,
 				00FD80FA0FD42D9C5D3F445F /* PlaybackWatchdog.swift */,
 				60515BDB8FA3AF9C73B20510 /* ResolverSettings.swift */,
 				7846728B0949FF7FF53B2FB7 /* StallDetector.swift */,
 				D3DDB81D7319D6856EF24414 /* Theme.swift */,
+				6F9D22ED274B35804384CF70 /* YouTubeMusicCatalog.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -510,6 +518,7 @@
 				E15D409CB9B17C9947F20469 /* MusicResolver.swift in Sources */,
 				270C295BA1D02599BA312629 /* NowPlayingSnapshot.swift in Sources */,
 				9E4D5D5D4B9D9511C7AAC8E2 /* NowPlayingView.swift in Sources */,
+				F933D95FDA953D4FD75AE0B6 /* OnlineLibrarySnapshot.swift in Sources */,
 				5C14E2D53DA9CC84842ECB94 /* PlaybackQueue.swift in Sources */,
 				A8975B082BF76A7A0853C6DF /* PlaybackWatchdog.swift in Sources */,
 				0BECE06888AC3BF655BAE663 /* Playlist.swift in Sources */,
@@ -530,6 +539,7 @@
 				72BDE1E56AE58BF3BC435F96 /* WatchPlayer.swift in Sources */,
 				017588461CCAC7C2B98A6125 /* WatchSearchView.swift in Sources */,
 				4EB76BD648C7A029E98E5EE0 /* WidgetPublisher.swift in Sources */,
+				03B0CB36F5A3FE7D7972C1F4 /* YouTubeMusicCatalog.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -563,6 +573,7 @@
 				3E557486A6BB3036873BE3B8 /* LibraryStore.swift in Sources */,
 				D18A15DBDEEA621C7E5DA159 /* LibraryView.swift in Sources */,
 				CB0B01181D52A3615227A734 /* MusicResolver.swift in Sources */,
+				C58574783A8BA10F311293F8 /* OnlineLibrarySnapshot.swift in Sources */,
 				F9F924D64059EFC7DD3E93EA /* PlaybackQueue.swift in Sources */,
 				E8835BEECCCB24E9322C021A /* PlaybackWatchdog.swift in Sources */,
 				03601AF1CD250E60E066001B /* Playlist.swift in Sources */,
@@ -577,6 +588,7 @@
 				54186A5C3E3ABD8118DD553B /* WatchSyncManager.swift in Sources */,
 				A6D4BE41A3A7DC595ADA9516 /* YTMusicClient.swift in Sources */,
 				50C244062BB43F2FEEBAC567 /* YTWatchApp.swift in Sources */,
+				B13F623A27DB7BB60C8F543C /* YouTubeMusicCatalog.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

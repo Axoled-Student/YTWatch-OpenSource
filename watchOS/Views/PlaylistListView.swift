@@ -56,55 +56,6 @@ struct PlaylistListView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                if receiver.availablePlaylists.isEmpty && !showSearch {
-                    VStack(spacing: 10) {
-                        Image(systemName: "iphone.and.arrow.forward")
-                            .font(.system(size: 28, weight: .ultraLight))
-                            .foregroundStyle(Color(white: 0.25))
-                        Text("No music yet")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color(white: 0.6))
-                        Text("Play from Search or sync a playlist from your iPhone.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color(white: 0.3))
-                            .multilineTextAlignment(.center)
-
-                        Button(action: selectSearch) {
-                            Label("Search Music", systemImage: "magnifyingglass")
-                        }
-                        .tint(Color.ytRed)
-
-                        // Also offered here: an empty library usually means sync failed,
-                        // which is precisely when the log is worth having.
-                        Button {
-                            WatchDiagnostics.shared.sendToPhone(reason: "manual (empty library)")
-                            diagnosticsMessage = WatchDiagnostics.shared.lastExportSummary
-                        } label: {
-                            Text("Send Diagnostics")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color(white: 0.5))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(Color(white: 0.1))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, 8)
-
-                        if let diagnosticsMessage {
-                            Text(diagnosticsMessage)
-                                .font(.system(size: 9))
-                                .foregroundStyle(Color(white: 0.45))
-                                .multilineTextAlignment(.center)
-                        }
-
-                        Text("v\(AppVersion.display)")
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(Color(white: 0.28))
-                            .padding(.top, 4)
-                    }
-                    .padding(.horizontal, 16)
-                } else {
                     ScrollView {
                         LazyVStack(spacing: 6) {
                             // Current track: progress, play/pause, tap for Now Playing
@@ -116,9 +67,47 @@ struct PlaylistListView: View {
                                 Label("Search Music", systemImage: "magnifyingglass")
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .tint(Color.ytRed)
+                            .font(.footnote.weight(.semibold))
+                            .buttonStyle(.bordered)
+
+                            if searchText.isEmpty, let recent = recentlyPlayedPlaylist {
+                                SectionLabel(title: "Recently Played")
+                                ForEach(recent.tracks.prefix(3)) { track in
+                                    Button {
+                                        if let index = recent.tracks.firstIndex(where: { $0.videoId == track.videoId }) {
+                                            player.load(playlist: recent, startAt: index)
+                                        }
+                                    } label: {
+                                        SearchTrackRow(track: track, playlistTitle: "On Watch")
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                NavigationLink(destination: TrackListView(playlist: recent)) {
+                                    SmartPlaylistRow(title: "All Recents", icon: "clock.arrow.circlepath", count: recent.tracks.count)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            if searchText.isEmpty {
+                                if !receiver.onlinePlaylists.isEmpty {
+                                    SectionLabel(title: "YouTube Music")
+                                    ForEach(receiver.onlinePlaylists) { playlist in
+                                        NavigationLink(destination: OnlinePlaylistScreen(playlist: playlist)) {
+                                            OnlinePlaylistRow(playlist: playlist)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                if receiver.availablePlaylists.isEmpty && receiver.onlinePlaylists.isEmpty {
+                                    Text("Search for music or sync from your iPhone.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
 
                             // Search bar
+                            if !receiver.availablePlaylists.isEmpty {
                             Button {
                                 withAnimation { showSearch.toggle() }
                             } label: {
@@ -145,6 +134,8 @@ struct PlaylistListView: View {
                                     .padding(.vertical, 6)
                                     .background(Color(white: 0.1))
                                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+
                             }
 
                             // Search results: matching artists, then tracks
@@ -210,14 +201,6 @@ struct PlaylistListView: View {
                                         )
                                     )
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            // Recently Played smart playlist
-                            if searchText.isEmpty, let recent = recentlyPlayedPlaylist {
-                                NavigationLink(destination: TrackListView(playlist: recent)) {
-                                    SmartPlaylistRow(title: "Recently Played", icon: "clock.arrow.circlepath", count: recent.tracks.count)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -357,9 +340,9 @@ struct PlaylistListView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                     }
-                }
             }
             .navigationTitle("Library")
+            .navigationBarTitleDisplayMode(.inline)
             // The widget opens ytwatch://nowplaying.
             .navigationDestination(isPresented: $openNowPlaying) {
                 NowPlayingScreen()
@@ -457,7 +440,8 @@ private struct NowPlayingCard: View {
                             Text(track.title)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(track.artist)
                                 .font(.system(size: 10))
                                 .foregroundStyle(Color(white: 0.5))
@@ -648,6 +632,81 @@ private struct SearchTrackRow: View {
         .padding(.vertical, 6)
         .background(Color(white: 0.07))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+private struct OnlinePlaylistRow: View {
+    let playlist: Playlist
+
+    var body: some View {
+        HStack(spacing: 8) {
+            OnlineLibraryArtwork(url: playlist.thumbnailURL ?? playlist.tracks.first?.thumbnailURL,
+                                 symbol: playlist.id == "VLLM" ? "heart.fill" : "music.note.list")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playlist.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                Text("\(playlist.trackCount) tracks").font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(6)
+        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct OnlinePlaylistScreen: View {
+    let playlist: Playlist
+    @ObservedObject private var player = WatchPlayer.shared
+    @State private var showPlayer = false
+
+    var body: some View {
+        List {
+            if playlist.tracks.isEmpty {
+                Text("No tracks").foregroundStyle(.secondary)
+            }
+            ForEach(playlist.tracks.indices, id: \.self) { index in
+                let track = playlist.tracks[index]
+                Button {
+                    player.playOnlinePlaylist(playlist, at: index, resolver: ResolverSettings.shared.resolver)
+                    showPlayer = true
+                } label: {
+                    HStack(spacing: 8) {
+                        OnlineLibraryArtwork(url: track.thumbnailURL, symbol: "music.note")
+                        VStack(alignment: .leading) {
+                            Text(track.title).font(.footnote).lineLimit(2)
+                            Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        CacheIndicator(track: track)
+                    }
+                }
+            }
+        }
+        .navigationTitle(playlist.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showPlayer) { NowPlayingScreen() }
+    }
+}
+
+private struct OnlineLibraryArtwork: View {
+    let url: String?
+    let symbol: String
+
+    var body: some View {
+        AsyncImage(url: url.flatMap { URL(string: $0) }) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Image(systemName: symbol)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.quaternary)
+            }
+        }
+        .frame(width: 28, height: 28)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .accessibilityHidden(true)
     }
 }
 
