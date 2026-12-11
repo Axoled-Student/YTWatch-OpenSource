@@ -679,6 +679,26 @@ final class WatchSyncManager: NSObject, ObservableObject {
         }
     }
 
+    func pushOnlineLibrary() {
+        guard let session, session.activationState == .activated,
+              session.isPaired, session.isWatchAppInstalled,
+              let snapshot = LibraryStore.shared.watchSnapshot,
+              let data = try? snapshot.encoded() else { return }
+        let key = OnlineLibrarySnapshot.key
+        let compressed = (try? (data as NSData).compressed(using: .zlib)) as Data?
+        if let compressed, compressed.count < 190_000 {
+            session.transferUserInfo([key: compressed])
+        } else {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("online-library-\(UUID().uuidString).json")
+            do {
+                try data.write(to: url, options: .atomic)
+                session.transferFile(url, metadata: [key: true])
+            } catch {
+                print("[Sync] Online library staging failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
     /// Marks the application-context payload as zlib-compressed.
     static let zlibFlagKey = "zlib"
 
@@ -804,6 +824,7 @@ extension WatchSyncManager: WCSessionDelegate {
         Task { @MainActor in
             self.isWatchReachable = reachable
             ResolverSettings.shared.sync()
+            self.pushOnlineLibrary()
             for videoId in outstandingVideoIds {
                 self.transferringTrackIds.insert(videoId)
             }
@@ -862,6 +883,10 @@ extension WatchSyncManager: WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        if fileTransfer.file.metadata?[OnlineLibrarySnapshot.key] as? Bool == true {
+            try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+            return
+        }
         // Extract videoId from transfer metadata — survives app relaunch unlike in-memory dict
         let meta = fileTransfer.file.metadata
         let isThumbnail = (meta?["isThumbnail"] as? Bool) == true

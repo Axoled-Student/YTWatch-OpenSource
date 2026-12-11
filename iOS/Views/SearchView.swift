@@ -2,7 +2,9 @@ import SwiftUI
 
 struct SearchView: View {
     @State private var query = ""
-    @State private var results = YTMusicClient.SearchResults()
+    @State private var results: [YouTubeMusicCatalog.Result] = []
+    @State private var filter: YouTubeMusicCatalog.Filter = .all
+    @State private var searchTask: Task<Void, Never>?
     @State private var suggestions: [String] = []
     @State private var isSearching = false
     @State private var hasSearched = false
@@ -47,7 +49,9 @@ struct SearchView: View {
                                 .onChange(of: query) { _, newValue in
                                     let trimmed = newValue.trimmingCharacters(in: .whitespaces)
                                     if trimmed.isEmpty {
-                                        results = YTMusicClient.SearchResults()
+                                        searchTask?.cancel()
+                                        isSearching = false
+                                        results = []
                                         suggestions = []
                                         hasSearched = false
                                         return
@@ -60,7 +64,9 @@ struct SearchView: View {
                             if !query.isEmpty {
                                 Button {
                                     query = ""
-                                    results = YTMusicClient.SearchResults()
+                                    searchTask?.cancel()
+                                    isSearching = false
+                                    results = []
                                     suggestions = []
                                     hasSearched = false
                                 } label: {
@@ -85,7 +91,9 @@ struct SearchView: View {
                             Button("Cancel") {
                                 query = ""
                                 focused = false
-                                results = YTMusicClient.SearchResults()
+                                searchTask?.cancel()
+                                isSearching = false
+                                results = []
                                 suggestions = []
                                 hasSearched = false
                             }
@@ -98,6 +106,10 @@ struct SearchView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 8)
                     .animation(.spring(response: 0.3, dampingFraction: 0.8), value: focused)
+
+                    if hasSearched && !focused {
+                        searchFilters
+                    }
 
                     if isSearching {
                         Spacer()
@@ -116,7 +128,7 @@ struct SearchView: View {
                         }
                     } else if !hasSearched {
                         SearchIdleView()
-                    } else if results.songs.isEmpty && results.albums.isEmpty {
+                    } else if results.isEmpty {
                         Spacer()
                         VStack(spacing: 12) {
                             Image(systemName: "magnifyingglass")
@@ -129,40 +141,18 @@ struct SearchView: View {
                         Spacer()
                     } else {
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 24) {
-                                if !results.albums.isEmpty {
-                                    SearchSection(title: "Albums & Singles") {
-                                        ForEach(Array(results.albums.enumerated()), id: \.element.id) { i, album in
-                                            NavigationLink(destination: PlaylistDetailView(playlist: album)) {
-                                                SearchAlbumRow(album: album)
-                                            }
-                                            .buttonStyle(.plain)
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
+                                    if result.top {
+                                        SearchSection(title: "Top result") {
+                                            catalogRow(result)
+                                                .padding(8)
+                                                .background(Color.appSurface, in: RoundedRectangle(cornerRadius: 10))
+                                        }
+                                    } else {
+                                        catalogRow(result)
                                             .opacity(resultsAppeared ? 1 : 0)
-                                            .offset(y: resultsAppeared ? 0 : 10)
-                                            .animation(
-                                                .spring(response: 0.4, dampingFraction: 0.82).delay(Double(i) * 0.04),
-                                                value: resultsAppeared
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if !results.songs.isEmpty {
-                                    SearchSection(title: "Songs") {
-                                        ForEach(Array(results.songs.enumerated()), id: \.element.id) { i, song in
-                                            SearchSongRow(track: song, onStartRadio: { radioTrack = $0 }, onNavigateToArtist: { id, name in
-                                                artistTarget = (id, name)
-                                            }, onNavigateToAlbum: { id, title, thumb in
-                                                albumTarget = Playlist(id: id, title: title ?? "Album", thumbnailURL: thumb, tracks: [])
-                                            })
-                                                .opacity(resultsAppeared ? 1 : 0)
-                                                .offset(y: resultsAppeared ? 0 : 10)
-                                                .animation(
-                                                    .spring(response: 0.4, dampingFraction: 0.82)
-                                                        .delay(0.05 + Double(i) * 0.03),
-                                                    value: resultsAppeared
-                                                )
-                                        }
+                                            .animation(.easeOut.delay(Double(min(index, 10)) * 0.03), value: resultsAppeared)
                                     }
                                 }
                             }
@@ -208,6 +198,58 @@ struct SearchView: View {
         .preferredColorScheme(.dark)
     }
 
+    private var searchFilters: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(YouTubeMusicCatalog.Filter.allCases, id: \.self) { item in
+                    Button {
+                        filter = item
+                        runSearch()
+                    } label: {
+                        Text(item.rawValue)
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .foregroundStyle(filter == item ? Color.black : Color.white)
+                            .background(filter == item ? Color.white : Color.appSurface, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(filter == item ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private func catalogRow(_ result: YouTubeMusicCatalog.Result) -> some View {
+        if let track = result.track {
+            SearchSongRow(track: track, resultSubtitle: result.subtitle, onStartRadio: { radioTrack = $0 },
+                          onNavigateToArtist: { artistTarget = ($0, $1) },
+                          onNavigateToAlbum: { id, title, thumb in
+                              albumTarget = Playlist(id: id, title: title ?? "Album", thumbnailURL: thumb, tracks: [])
+                          })
+        } else if result.id.hasPrefix("UC") {
+            NavigationLink(destination: ArtistView(channelId: result.id, artistName: result.title)) {
+                HStack(spacing: 12) {
+                    ThumbnailView(url: result.thumbnailURL, size: 44, cornerRadius: 8)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(result.title).foregroundStyle(.white)
+                        Text(result.subtitle).font(.caption).foregroundStyle(Color.appDim)
+                    }
+                    Spacer()
+                }
+            }
+            .buttonStyle(.plain)
+        } else {
+            let album = Playlist(id: result.id, title: result.title, subtitle: result.subtitle,
+                                 thumbnailURL: result.thumbnailURL, tracks: [])
+            NavigationLink(destination: PlaylistDetailView(playlist: album)) { SearchAlbumRow(album: album) }
+                .buttonStyle(.plain)
+        }
+    }
+
     private func runSearch() {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
@@ -218,10 +260,15 @@ struct SearchView: View {
         suggestions = []
         suggestionsTask?.cancel()
         recentSearches = SearchHistory.add(trimmed)
-        Task {
+        searchTask?.cancel()
+        let selectedFilter = filter
+        searchTask = Task {
             do {
-                results = try await YTMusicClient.shared.search(query: trimmed)
+                let found = try await YTMusicClient.shared.search(query: trimmed, filter: selectedFilter)
+                try Task.checkCancellation()
+                results = found
             } catch {
+                guard !Task.isCancelled else { return }
                 self.error = error.localizedDescription
             }
             isSearching = false
@@ -508,6 +555,7 @@ private struct SearchAlbumRow: View {
 
 private struct SearchSongRow: View {
     let track: Track
+    var resultSubtitle: String? = nil
     var onStartRadio: ((Track) -> Void)? = nil
     var onNavigateToArtist: ((String, String) -> Void)? = nil
     var onNavigateToAlbum: ((String, String?, String?) -> Void)? = nil
@@ -555,14 +603,27 @@ private struct SearchSongRow: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
-                ArtistNameButton(track: track, onNavigate: onNavigateToArtist)
+                if let resultSubtitle {
+                    if let artistId = track.artistId, let onNavigateToArtist {
+                        Button { onNavigateToArtist(artistId, track.artist) } label: {
+                            Text(resultSubtitle).font(.caption).foregroundStyle(Color.appDim).lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(resultSubtitle).font(.caption).foregroundStyle(Color.appDim).lineLimit(1)
+                    }
+                } else {
+                    ArtistNameButton(track: track, onNavigate: onNavigateToArtist)
+                }
             }
 
             Spacer()
 
-            Text(track.durationFormatted)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(Color.appGhost)
+            if resultSubtitle == nil {
+                Text(track.durationFormatted)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color.appGhost)
+            }
 
             TrackDownloadButton(track: track)
         }

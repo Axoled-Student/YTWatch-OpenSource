@@ -16,6 +16,10 @@ final class LibraryStore: ObservableObject {
 
     /// Throttle auto-refreshes — prevents view re-appearances from constantly stomping library
     private var lastRefreshAt: Date?
+    private var likedPlaylist: Playlist?
+    private var refreshedPlaylists: [Playlist] = []
+    private var watchLibraryEpoch = UUID()
+    private(set) var watchSnapshot: OnlineLibrarySnapshot?
     private static let refreshCooldown: TimeInterval = 300 // 5 minutes
 
     init() { loadFromDisk() }
@@ -36,6 +40,8 @@ final class LibraryStore: ObservableObject {
         error = nil
         lastRefreshAt = Date()
         async let songsTask: Void = fetchLibrarySongs()
+        let epoch = watchLibraryEpoch
+        async let likedTask = try? YTMusicClient.shared.fetchLikedSongs()
         do {
             let shells = try await YTMusicClient.shared.fetchLibraryPlaylists()
             // Preserve existing playlist order — only add new playlists at the end.
@@ -58,13 +64,41 @@ final class LibraryStore: ObservableObject {
             }
             playlists = updated
             await fetchTracksInBackground(for: shells)
+            if epoch == watchLibraryEpoch, !Task.isCancelled { refreshedPlaylists = playlists }
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
         }
         _ = await songsTask
+        let liked = await likedTask
+        if let liked, epoch == watchLibraryEpoch, !Task.isCancelled {
+            setLikedSongsForWatch(liked)
+        } else if epoch == watchLibraryEpoch, !Task.isCancelled {
+            publishWatchLibrary()
+        }
         saveToDisk()
         Task { await WatchSyncManager.shared.repairArtistNames() }
+    }
+
+    func setLikedSongsForWatch(_ tracks: [Track]) {
+        guard YTMusicClient.shared.isAuthenticated else { return }
+        likedPlaylist = Playlist(id: "VLLM", title: "Liked Songs", thumbnailURL: tracks.first?.thumbnailURL, tracks: tracks)
+        publishWatchLibrary()
+    }
+
+    func clearWatchLibrary() {
+        watchLibraryEpoch = UUID()
+        likedPlaylist = nil
+        refreshedPlaylists = []
+        lastRefreshAt = nil
+        publishWatchLibrary()
+    }
+
+    private func publishWatchLibrary() {
+        let items = (likedPlaylist.map { [$0] } ?? []) + refreshedPlaylists.filter { !["LM", "VLLM"].contains($0.id) }
+        if watchSnapshot?.playlists == items { return }
+        watchSnapshot = OnlineLibrarySnapshot(revision: Date(), playlists: items)
+        WatchSyncManager.shared.pushOnlineLibrary()
     }
 
     private func fetchLibrarySongs() async {

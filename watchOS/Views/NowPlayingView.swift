@@ -1,8 +1,9 @@
+import AVFoundation
 import SwiftUI
 import WatchKit
 
 /// Now Playing, in three states:
-/// - Normal: artwork backdrop, big transport controls; swipe up for options.
+/// - Normal: artwork backdrop, big transport controls; swipe left for options.
 /// - Dimmed: shown automatically when the wrist is down (Always On) and on demand via the
 ///   Dark Screen option. Black, low-contrast, nothing animating, so it costs little battery and
 ///   watchOS keeps the app frontmost instead of returning to the watch face.
@@ -21,14 +22,14 @@ struct NowPlayingScreen: View {
                     .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { darkScreen = false } }
             } else {
                 TabView(selection: $page) {
-                    NowPlayingMainPage {
+                    NowPlayingMainPage(active: page == .player) {
                         withAnimation { page = .options }
                     }
                     .tag(Page.player)
                     NowPlayingOptionsPage(darkScreen: $darkScreen)
                         .tag(Page.options)
                 }
-                .tabViewStyle(.verticalPage)
+                .tabViewStyle(.page(indexDisplayMode: .never))
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -41,6 +42,9 @@ struct NowPlayingScreen: View {
 
 private struct NowPlayingMainPage: View {
     @ObservedObject private var player = WatchPlayer.shared
+    @State private var shownVolume: Float?
+    @State private var hideVolume: Task<Void, Never>?
+    let active: Bool
     let showOptions: () -> Void
 
     var body: some View {
@@ -81,6 +85,9 @@ private struct NowPlayingMainPage: View {
                 Spacer(minLength: 0)
                 if let track = player.currentTrack { CacheIndicator(track: track) }
                 Spacer(minLength: 0)
+                SystemVolumeControl(focused: active)
+                    .frame(width: 25, height: 25)
+                    .accessibilityLabel("Volume")
                 NavigationLink {
                     QueueScreen()
                 } label: {
@@ -117,6 +124,29 @@ private struct NowPlayingMainPage: View {
         .background {
             ArtworkBackdrop(videoId: player.currentTrack?.videoId)
                 .id(player.artworkRevision)
+        }
+        .overlay(alignment: .top) {
+            if let shownVolume, active {
+                Label("\(Int((shownVolume * 100).rounded()))%", systemImage: "speaker.wave.2.fill")
+                    .font(.caption2.bold())
+                    .padding(6)
+                    .background(.black.opacity(0.85), in: Capsule())
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("crownVolumeIndicator")
+            }
+        }
+        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume, options: [.new]).receive(on: RunLoop.main)) { value in
+            guard active else { return }
+            shownVolume = value
+            hideVolume?.cancel()
+            hideVolume = Task {
+                try? await Task.sleep(for: .seconds(1.2))
+                if !Task.isCancelled { shownVolume = nil }
+            }
+        }
+        .onDisappear {
+            hideVolume?.cancel()
+            shownVolume = nil
         }
     }
 
@@ -498,11 +528,16 @@ private struct OptionRow: View {
 /// The system volume control for the current route — Watch speaker volume in Speaker
 /// mode, headphone volume otherwise. Turn the Digital Crown while it's focused.
 private struct SystemVolumeControl: WKInterfaceObjectRepresentable {
+    var focused = true
+
     func makeWKInterfaceObject(context: Context) -> WKInterfaceVolumeControl {
         WKInterfaceVolumeControl(origin: .local)
     }
 
-    func updateWKInterfaceObject(_ wkInterfaceObject: WKInterfaceVolumeControl, context: Context) {}
+    func updateWKInterfaceObject(_ wkInterfaceObject: WKInterfaceVolumeControl, context: Context) {
+        guard focused else { return }
+        wkInterfaceObject.focus()
+    }
 }
 
 // MARK: - Dimmed (Always On / dark screen)

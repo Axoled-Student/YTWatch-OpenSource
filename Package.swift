@@ -12,7 +12,7 @@ let package = Package(
             sources: [
                 "PlaybackQueue.swift", "StallDetector.swift", "AudioFileGate.swift",
                 "PlaybackWatchdog.swift", "LibraryReconciler.swift", "EndOfItemDetector.swift", "ArtistIndex.swift", "MusicResolver.swift",
-                "Models/Track.swift", "Models/Playlist.swift",
+                "Models/Track.swift", "Models/Playlist.swift", "YouTubeMusicCatalog.swift", "OnlineLibrarySnapshot.swift",
             ]
         ),
         .testTarget(

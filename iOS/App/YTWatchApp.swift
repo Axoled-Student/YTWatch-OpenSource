@@ -42,6 +42,7 @@ struct YTWatchApp: App {
         WindowGroup {
             if client.isAuthenticated {
                 ContentView()
+                    .task { await LibraryStore.shared.refreshIfStale() }
             } else {
                 AuthView()
             }
