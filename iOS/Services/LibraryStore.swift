@@ -111,14 +111,19 @@ final class LibraryStore: ObservableObject {
         var playlistsToAutoUpdate: [(Playlist, [Track])] = []
 
         await withTaskGroup(of: (String, [Track]).self) { group in
-            for (i, playlist) in shells.enumerated() {
-                if i >= maxConcurrent { _ = await group.next() }
-                group.addTask {
-                    let tracks = (try? await YTMusicClient.shared.fetchPlaylistTracks(playlistId: playlist.id)) ?? []
-                    return (playlist.id, tracks)
-                }
+            let fetch: @Sendable (Playlist) async -> (String, [Track]) = { playlist in
+                let tracks = (try? await YTMusicClient.shared.fetchPlaylistTracks(playlistId: playlist.id)) ?? []
+                return (playlist.id, tracks)
             }
-            for await (id, tracks) in group {
+            var remaining = shells.makeIterator()
+            for _ in 0..<maxConcurrent {
+                guard let playlist = remaining.next() else { break }
+                group.addTask { await fetch(playlist) }
+            }
+            while let (id, tracks) = await group.next() {
+                if let playlist = remaining.next() {
+                    group.addTask { await fetch(playlist) }
+                }
                 if let idx = updated.firstIndex(where: { $0.id == id }) {
                     let oldTracks = updated[idx].tracks
                     updated[idx].tracks = tracks
