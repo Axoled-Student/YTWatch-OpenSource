@@ -45,7 +45,10 @@ enum AudioOutputMode: String {
     case headphones, speaker
 
     var label: String { self == .speaker ? "Watch Speaker" : "Headphones" }
-    var sfSymbol: String { self == .speaker ? "speaker.wave.2.fill" : "headphones" }
+    var sfSymbol: String {
+        if self == .speaker { return "speaker.wave.2.fill" }
+        return UIImage(systemName: "airpods") != nil ? "airpods" : "headphones"
+    }
 }
 
 struct RecentPlay: Codable, Identifiable {
@@ -85,6 +88,8 @@ final class WatchPlayer: ObservableObject {
     }
     @Published private(set) var outputMode: AudioOutputMode =
         AudioOutputMode(rawValue: UserDefaults.standard.string(forKey: "audioOutputMode") ?? "") ?? .headphones
+    @Published private(set) var activeAudioOutput: AudioOutputMode?
+    private var audioOutputRevision = 0
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
     @Published var error: String?
@@ -196,6 +201,7 @@ final class WatchPlayer: ObservableObject {
 
     func configureAudioSession() {
         applySessionCategory()
+        updateActiveAudioOutput()
         setupRemoteControls()
         setupInterruptionHandling()
         setupRouteChangeHandling()
@@ -215,26 +221,42 @@ final class WatchPlayer: ObservableObject {
         }
     }
 
+    func toggleAudioOutput() {
+        let current = activeAudioOutput ?? outputMode
+        setOutputMode(current == .speaker ? .headphones : .speaker, activateWhenPaused: true)
+    }
+
     /// Switch between headphones and the built-in speaker, keeping the current track.
-    func setOutputMode(_ mode: AudioOutputMode) {
-        guard mode != outputMode else { return }
+    func setOutputMode(_ mode: AudioOutputMode, activateWhenPaused: Bool = false) {
+        guard mode != outputMode || activateWhenPaused else { return }
         WatchDiagnostics.shared.log("output mode -> \(mode.rawValue)")
         let wasPlaying = isPlaying
         if wasPlaying { pause() }
+        audioOutputRevision += 1
         outputMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "audioOutputMode")
         cancelActivationTimeout()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         sessionActivated = false
         applySessionCategory()
+        updateActiveAudioOutput()
         haptic(.click)
         if mode == .headphones { SpeakerRuntime.shared.stop() }
-        if volumeBoost != .off, currentTrack != nil {
+        if volumeBoost != .off, currentTrack != nil, currentStreamURL == nil {
             // The loaded file is the boosted copy or the original; switch to the other.
             isPlaying = wasPlaying
             refreshBoostForCurrentTrack()
         } else if wasPlaying {
             play()
+        } else if activateWhenPaused {
+            activateAudioSession { [weak self] success, _ in
+                guard let self else { return }
+                if success {
+                    self.sessionActivated = true
+                } else if self.outputMode == .headphones {
+                    self.error = "Connect Bluetooth headphones to use this output."
+                }
+            }
         }
         WidgetPublisher.shared.schedule()
     }
@@ -355,6 +377,7 @@ final class WatchPlayer: ObservableObject {
         if outputMode == .speaker {
             do {
                 try session.setActive(true)
+                updateActiveAudioOutput()
                 completion(true, nil)
             } catch {
                 completion(false, error)
@@ -363,8 +386,13 @@ final class WatchPlayer: ObservableObject {
         }
         // This legacy API calls back off the main actor. Without @Sendable, Swift 6
         // inherits this method's actor and traps before the Task can dispatch to it.
-        session.activate(options: []) { @Sendable success, activationError in
-            Task { @MainActor in completion(success, activationError) }
+        let revision = audioOutputRevision
+        session.activate(options: []) { @Sendable [weak self] success, activationError in
+            Task { @MainActor in
+                guard let self, self.audioOutputRevision == revision else { return }
+                self.updateActiveAudioOutput()
+                completion(success, activationError)
+            }
         }
     }
 
@@ -383,6 +411,7 @@ final class WatchPlayer: ObservableObject {
         // watching: playback would die silently showing the new track's title. Time it out.
         startActivationTimeout(generation: generation)
         WatchDiagnostics.shared.log("  activating audio session")
+        let revision = audioOutputRevision
         activateAudioSession { [weak self] success, activationError in
             guard let self, self.playbackGeneration == generation else { return }
             guard success else {
@@ -392,7 +421,8 @@ final class WatchPlayer: ObservableObject {
                     print("[Player] Activation retry \(self.activationRetryCount)/\(Self.maxActivationRetries)")
                     Task { @MainActor [weak self] in
                         try? await Task.sleep(nanoseconds: delay)
-                        guard let self, self.playbackGeneration == generation else { return }
+                        guard let self, self.playbackGeneration == generation,
+                              self.audioOutputRevision == revision else { return }
                         self.activateSessionAndPlay(url: url, generation: generation)
                     }
                 } else {
@@ -1559,6 +1589,19 @@ final class WatchPlayer: ObservableObject {
 
     // MARK: - Route Change Handling
 
+    private func updateActiveAudioOutput() {
+        let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+        let output: AudioOutputMode?
+        if ports.contains(where: { [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .headphones].contains($0) }) {
+            output = .headphones
+        } else if ports.contains(.builtInSpeaker) {
+            output = .speaker
+        } else {
+            output = nil
+        }
+        if activeAudioOutput != output { activeAudioOutput = output }
+    }
+
     private func setupRouteChangeHandling() {
         NotificationCenter.default.addObserver(
             self,
@@ -1569,11 +1612,12 @@ final class WatchPlayer: ObservableObject {
     }
 
     @objc private nonisolated func handleRouteChange(_ notification: Notification) {
-        guard let info = notification.userInfo,
-              let reasonValue = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
-              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else { return }
+        let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+            .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
 
         Task { @MainActor in
+            self.updateActiveAudioOutput()
+            guard let reason else { return }
             switch reason {
             case .oldDeviceUnavailable where self.outputMode == .headphones:
                 // Headphones gone — pause so nothing is lost, but remember it was the route,

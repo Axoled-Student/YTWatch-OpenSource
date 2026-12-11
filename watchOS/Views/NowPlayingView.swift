@@ -4,12 +4,14 @@ import WatchKit
 /// Now Playing, in three states:
 /// - Normal: artwork backdrop, big transport controls; swipe up for options.
 /// - Dimmed: shown automatically when the wrist is down (Always On) and on demand via the
-///   moon button. Black, low-contrast, nothing animating, so it costs little battery and
+///   Dark Screen option. Black, low-contrast, nothing animating, so it costs little battery and
 ///   watchOS keeps the app frontmost instead of returning to the watch face.
 struct NowPlayingScreen: View {
-    @ObservedObject private var player = WatchPlayer.shared
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     @State private var darkScreen = false
+    @State private var page: Page = .player
+
+    private enum Page { case player, options }
 
     var body: some View {
         Group {
@@ -18,9 +20,13 @@ struct NowPlayingScreen: View {
                     .contentShape(Rectangle())
                     .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { darkScreen = false } }
             } else {
-                TabView {
-                    NowPlayingMainPage(darkScreen: $darkScreen)
-                    NowPlayingOptionsPage()
+                TabView(selection: $page) {
+                    NowPlayingMainPage {
+                        withAnimation { page = .options }
+                    }
+                    .tag(Page.player)
+                    NowPlayingOptionsPage(darkScreen: $darkScreen)
+                        .tag(Page.options)
                 }
                 .tabViewStyle(.verticalPage)
             }
@@ -35,107 +41,132 @@ struct NowPlayingScreen: View {
 
 private struct NowPlayingMainPage: View {
     @ObservedObject private var player = WatchPlayer.shared
-    @Binding var darkScreen: Bool
+    let showOptions: () -> Void
 
     var body: some View {
-        // The backdrop goes in .background so its ignoresSafeArea() can't widen the
-        // controls past the rounded screen edges (it did when it was a ZStack sibling).
-        Group {
-            VStack(spacing: 6) {
-                HStack(spacing: 8) {
-                    ArtworkThumb(videoId: player.currentTrack?.videoId, size: 40)
-                        .id(player.artworkRevision)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(player.currentTrack?.title ?? "Nothing playing")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let artist = player.currentTrack?.artist {
-                            Text(artist)
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color(white: 0.65))
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if let track = player.currentTrack { CacheIndicator(track: track) }
-                }
-
-                PlaybackProgress()
-
-                HStack(spacing: 0) {
-                    TransportButton(symbol: "backward.fill", size: 18) { player.previous() }
-                        .accessibilityLabel("Previous track")
-                    Spacer(minLength: 0)
-                    Button { player.togglePlayPause() } label: {
-                        ZStack {
-                            Circle().fill(Color.ytRed)
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 22, weight: .bold))
-                                .foregroundStyle(.white)
-                                .offset(x: player.isPlaying ? 0 : 2)
-                        }
-                        .frame(width: 54, height: 54)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-                    Spacer(minLength: 0)
-                    TransportButton(symbol: "forward.fill", size: 18) { player.next() }
-                        .accessibilityLabel("Next track")
-                }
-                .padding(.horizontal, 6)
-
-                HStack(spacing: 6) {
-                    OutputChip()
-                    Spacer(minLength: 0)
-                    NavigationLink {
-                        QueueScreen()
-                    } label: {
-                        Image(systemName: "list.bullet")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 32, height: 26)
-                            .background(Color.white.opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Up Next")
-                    Button {
-                        withAnimation(.easeOut(duration: 0.2)) { darkScreen = true }
-                    } label: {
-                        Image(systemName: "moon.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color(white: 0.75))
-                            .frame(width: 32, height: 26)
-                            .background(Color.white.opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dark screen")
-                }
-
-                if player.boostPreparing {
-                    HStack(spacing: 5) {
-                        ProgressView().scaleEffect(0.5).frame(width: 12, height: 12)
-                        Text("Boosting this song…")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Color(white: 0.6))
-                    }
-                } else if let error = player.error {
-                    Text(error)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.orange)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
+        VStack(spacing: 4) {
+            VStack(spacing: 1) {
+                ScrollingTrackTitle(title: player.currentTrack?.title ?? "Nothing playing")
+                    .id(player.currentTrack?.id)
+                if let artist = player.currentTrack?.artist {
+                    Text(artist)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color(white: 0.76))
+                        .lineLimit(1)
                 }
             }
-            .padding(.leading, 6)
-            // Room for the vertical page indicator on the trailing edge.
-            .padding(.trailing, 12)
+            HStack(spacing: 0) {
+                TransportButton(symbol: "backward.end.fill", size: 21) { player.previous() }
+                    .accessibilityLabel("Previous track")
+                Spacer(minLength: 0)
+                Button { player.togglePlayPause() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 23, weight: .bold))
+                        .offset(x: player.isPlaying ? 0 : 2)
+                        .frame(width: 50, height: 50)
+                        .background(.white.opacity(0.16), in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.42), lineWidth: 2))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                Spacer(minLength: 0)
+                TransportButton(symbol: "forward.end.fill", size: 21) { player.next() }
+                    .accessibilityLabel("Next track")
+            }
+
+            PlaybackProgress()
+
+            HStack(spacing: 0) {
+                OutputButton()
+                Spacer(minLength: 0)
+                if let track = player.currentTrack { CacheIndicator(track: track) }
+                Spacer(minLength: 0)
+                NavigationLink {
+                    QueueScreen()
+                } label: {
+                    controlIcon("list.bullet")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Up Next")
+                Button(action: showOptions) {
+                    controlIcon("ellipsis")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Playback options")
+            }
+
+            if player.boostPreparing {
+                HStack(spacing: 5) {
+                    ProgressView().scaleEffect(0.5).frame(width: 12, height: 12)
+                    Text("Boosting this song…")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Color(white: 0.6))
+                }
+            } else if let error = player.error {
+                Text(error)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+            }
         }
+        .foregroundStyle(.white)
+        .padding(.leading, 6)
+        .padding(.trailing, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             ArtworkBackdrop(videoId: player.currentTrack?.videoId)
                 .id(player.artworkRevision)
         }
+    }
+
+    private func controlIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 15, weight: .semibold))
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
+    }
+}
+
+private struct ScrollingTrackTitle: View {
+    let title: String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var titleWidth: CGFloat = 0
+    @State private var started = Date()
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(title).fixedSize()
+            if reduceMotion {
+                Text(title).truncationMode(.tail)
+            } else {
+                GeometryReader { geometry in
+                    let distance = max(0, titleWidth - geometry.size.width)
+                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: distance == 0)) { context in
+                        Text(title)
+                            .fixedSize()
+                            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { titleWidth = $0 }
+                            .offset(x: offset(at: context.date, distance: distance))
+                    }
+                }
+                .frame(height: 22)
+                .clipped()
+            }
+        }
+        .font(.system(size: 17, weight: .bold))
+        .lineLimit(1)
+        .accessibilityLabel(title)
+    }
+
+    private func offset(at date: Date, distance: CGFloat) -> CGFloat {
+        guard distance > 0 else { return 0 }
+        let hold = 1.2
+        let travel = Double(distance) / 28
+        let phase = max(0, date.timeIntervalSince(started))
+            .truncatingRemainder(dividingBy: 2 * (hold + travel))
+        let progress = phase < hold + travel ? (phase - hold) / travel : (2 * (hold + travel) - phase) / travel
+        return -distance * min(1, max(0, progress))
     }
 }
 
@@ -156,52 +187,19 @@ private struct TransportButton: View {
     }
 }
 
-private struct OutputChip: View {
+private struct OutputButton: View {
     @ObservedObject private var player = WatchPlayer.shared
 
     var body: some View {
-        NavigationLink {
-            AudioOutputScreen()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: player.outputMode.sfSymbol)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(chipText)
-                    .font(.system(size: 10, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(player.outputMode == .speaker ? Color.ytRed : Color(white: 0.8))
-            .padding(.horizontal, 9)
-            .frame(height: 26)
-            .background(
-                (player.outputMode == .speaker ? Color.ytRed.opacity(0.18) : Color.white.opacity(0.12)),
-                in: Capsule()
-            )
+        Button { player.toggleAudioOutput() } label: {
+            Image(systemName: player.activeAudioOutput?.sfSymbol ?? "airplay.audio")
+                .font(.system(size: 19, weight: .medium))
+                .frame(width: 44, height: 34)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Audio output: \(player.outputMode.label)")
-    }
-
-    private var chipText: String {
-        guard player.outputMode == .speaker else { return "Headphones" }
-        return player.volumeBoost == .off ? "Speaker" : "Speaker \(player.volumeBoost.shortLabel)"
-    }
-}
-
-private struct AudioOutputScreen: View {
-    var body: some View {
-        List {
-            OutputOption(mode: .headphones)
-            OutputOption(mode: .speaker)
-            Text("For AirPods or other Bluetooth headphones, choose Headphones. watchOS shows its route picker when needed.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text("The built-in speaker and screen-off playback depend on the Watch model, watchOS, and the current audio route.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            NavigationLink("Crown Volume") { VolumeScreen() }
-        }
-        .navigationTitle("Audio Output")
+        .accessibilityLabel("Audio output: \(player.activeAudioOutput?.label ?? "No active route")")
+        .accessibilityHint("Switch between Bluetooth headphones and the watch speaker")
     }
 }
 
@@ -256,6 +254,7 @@ private struct QueueTrackActions: View {
 private struct NowPlayingOptionsPage: View {
     @ObservedObject private var player = WatchPlayer.shared
     @ObservedObject private var runtime = SpeakerRuntime.shared
+    @Binding var darkScreen: Bool
 
     var body: some View {
         ScrollView {
@@ -268,12 +267,11 @@ private struct NowPlayingOptionsPage: View {
                     OutputOption(mode: .speaker)
                 }
 
-                if player.outputMode == .speaker {
-                    Text(speakerStatus)
-                        .font(.system(size: 10))
-                        .foregroundStyle(Color(white: 0.5))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(player.outputMode == .speaker ? speakerStatus :
+                     "watchOS shows its Bluetooth route picker when headphones are needed.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color(white: 0.65))
+                    .fixedSize(horizontal: false, vertical: true)
 
                 NavigationLink(destination: VolumeScreen()) {
                     OptionRow(symbol: "speaker.wave.3.fill", title: "Volume")
@@ -310,6 +308,18 @@ private struct NowPlayingOptionsPage: View {
                 }
                 .buttonStyle(.plain)
 
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { darkScreen = true }
+                } label: {
+                    OptionRow(symbol: "moon.fill", title: "Dark Screen")
+                }
+                .buttonStyle(.plain)
+
+                NavigationLink(destination: WatchQualityPicker()) {
+                    OptionRow(symbol: "waveform", title: "Streaming Quality")
+                }
+                .buttonStyle(.plain)
+
                 NavigationLink(destination: WatchKit.NowPlayingView()) {
                     OptionRow(symbol: "dial.medium", title: "System Controls")
                 }
@@ -336,7 +346,7 @@ private struct NowPlayingOptionsPage: View {
         if let reason = runtime.lastEndReason {
             return "Background play ended: \(reason)."
         }
-        return "Press Play while the app is open to keep playing with the screen off (up to 1 hour)."
+        return "Screen-off speaker playback depends on your Watch model, watchOS, and the current route."
     }
 }
 
@@ -359,7 +369,7 @@ private struct OutputOption: View {
 
     var body: some View {
         let selected = player.outputMode == mode
-        Button { player.setOutputMode(mode) } label: {
+        Button { player.setOutputMode(mode, activateWhenPaused: true) } label: {
             VStack(spacing: 3) {
                 Image(systemName: mode.sfSymbol)
                     .font(.system(size: 15, weight: .semibold))
@@ -576,47 +586,29 @@ private struct PlaybackProgress: View {
     }
 }
 
-private struct ArtworkThumb: View {
-    let videoId: String?
-    let size: CGFloat
-
-    var body: some View {
-        Group {
-            if let videoId, let img = WatchThumbnailCache.shared.image(for: videoId) {
-                Image(uiImage: img)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                ZStack {
-                    Color(white: 0.15)
-                    Image(systemName: "music.note")
-                        .font(.system(size: size * 0.35, weight: .medium))
-                        .foregroundStyle(Color(white: 0.4))
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-}
-
 private struct ArtworkBackdrop: View {
     let videoId: String?
 
     var body: some View {
         ZStack {
             Color.black
-            if let videoId, let img = WatchThumbnailCache.shared.image(for: videoId) {
-                Image(uiImage: img)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .blur(radius: 18)
-                    .opacity(0.45)
+            GeometryReader { geometry in
+                if let videoId, let img = WatchThumbnailCache.shared.image(for: videoId) {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                        .blur(radius: 8)
+                        .scaleEffect(1.1)
+                }
             }
-            LinearGradient(colors: [.black.opacity(0.2), .black.opacity(0.85)],
+            LinearGradient(colors: [.black.opacity(0.38), .black.opacity(0.65)],
                            startPoint: .top, endPoint: .bottom)
         }
+        .clipped()
         .ignoresSafeArea()
+        .accessibilityHidden(true)
     }
 }
 

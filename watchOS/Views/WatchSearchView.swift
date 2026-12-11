@@ -33,8 +33,7 @@ struct WatchSearchView: View {
                         showPlayer = true
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "play.circle.fill")
-                                .foregroundStyle(Color.ytRed)
+                            thumbnail(for: track)
                             VStack(alignment: .leading) {
                                 Text(track.title).lineLimit(2)
                                 Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -76,6 +75,23 @@ struct WatchSearchView: View {
                 loading = false
             }
         }
+    }
+
+    private func thumbnail(for track: Track) -> some View {
+        AsyncImage(url: track.thumbnailURL.flatMap { URL(string: $0) }) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Image(systemName: "music.note")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.quaternary)
+            }
+        }
+        .frame(width: 28, height: 28)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .accessibilityHidden(true)
     }
 
     private struct SearchRequest: Hashable {
@@ -122,7 +138,7 @@ struct WatchStreamingSettings: View {
     }
 }
 
-private struct WatchQualityPicker: View {
+struct WatchQualityPicker: View {
     @ObservedObject private var settings = ResolverSettings.shared
     @State private var formats: [ResolverFormat] = []
     @State private var status = ""
