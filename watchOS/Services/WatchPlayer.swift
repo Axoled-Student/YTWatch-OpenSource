@@ -257,10 +257,9 @@ final class WatchPlayer: ObservableObject {
         refreshBoostForCurrentTrack()
     }
 
-    /// The file to play for `track`: its boosted copy if one is ready and wanted.
+    /// Prefer the local file (boosted if ready and wanted) over the stream.
     private func playbackURL(for track: Track) -> URL? {
-        if let currentStreamURL { return currentStreamURL }
-        guard let raw = WatchFileReceiver.shared.audioURL(for: track.videoId) else { return nil }
+        guard let raw = WatchFileReceiver.shared.audioURL(for: track.videoId) else { return currentStreamURL }
         if let boost = activeBoost,
            let boosted = BoostRenderer.shared.cachedURL(videoId: track.videoId, boost: boost) {
             return boosted
@@ -1080,6 +1079,7 @@ final class WatchPlayer: ObservableObject {
         cancelActivationTimeout()
 
         let avPlayer = ensurePlayer()
+        if url.isFileURL { currentStreamURL = nil }
         avPlayer.automaticallyWaitsToMinimizeStalling = !url.isFileURL
         streamStartedAt = url.isFileURL ? nil : Date()
         removeItemObservers()
