@@ -173,10 +173,18 @@ struct YouTubeMusicCatalog {
         guard let title = text(titleRuns).nonEmpty else { return nil }
         let detail = top ? runs(row["subtitle"]) : (flex.dropFirst().first ?? [])
         let endpoint = (titleRuns.first?["navigationEndpoint"] ?? row["onTap"] ?? row["navigationEndpoint"]) as? Object
-        let watch = endpoint?["watchEndpoint"] as? Object
         let browse = endpoint?["browseEndpoint"] as? Object
-        let videoId = (watch?["videoId"] ?? (row["playlistItemData"] as? Object)?["videoId"]) as? String
         let browseId = browse?["browseId"] as? String
+        let overlayContainer = (row[top ? "thumbnailOverlay" : "overlay"] as? Object)
+        let overlay = overlayContainer?["musicItemThumbnailOverlayRenderer"] as? Object
+        let button = (overlay?["content"] as? Object)?["musicPlayButtonRenderer"] as? Object
+        let playEndpoint = button?["playNavigationEndpoint"] as? Object
+        let overlayWatch = playEndpoint?["watchEndpoint"] as? Object
+        let overlayPlaylistId = (playEndpoint?["watchPlaylistEndpoint"] as? Object)?["playlistId"] as? String
+        let directWatch = endpoint?["watchEndpoint"] as? Object
+        let watch = directWatch ?? overlayWatch
+        let directVideoId = (directWatch?["videoId"] ?? (row["playlistItemData"] as? Object)?["videoId"]) as? String
+        let videoId = directVideoId ?? (browseId == nil ? overlayWatch?["videoId"] as? String : nil)
         let thumbnail = artwork(row)
         let details = text(detail).components(separatedBy: " • ")
         if let videoId {
@@ -202,7 +210,7 @@ struct YouTubeMusicCatalog {
             return Result(id: videoId, title: title, subtitle: subtitle(kind: kind, artist: artist, duration: length),
                           thumbnailURL: track.thumbnailURL, track: track, top: top)
         }
-        guard let browseId else { return nil }
+        guard let browseId = browseId ?? overlayPlaylistId else { return nil }
         let kind: String
         if browseId.hasPrefix("UC") { kind = "Artist" }
         else if browseId.hasPrefix("MPRE") || browseId.hasPrefix("OLAK") { kind = "Album" }

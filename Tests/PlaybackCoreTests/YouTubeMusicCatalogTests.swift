@@ -26,6 +26,28 @@ final class YouTubeMusicCatalogTests: XCTestCase {
         XCTAssertNil(results[2].track)
     }
 
+    func testSearchParsesOverlayOnlySongAndAlbum() throws {
+        let fixture = #"""
+        {"contents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[
+          {"musicResponsiveListItemRenderer":{"flexColumns":[
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"simpleText":"Overlay song"}}}
+          ],"overlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{
+            "playNavigationEndpoint":{"watchEndpoint":{"videoId":"EtoB3U6FlKU"}}
+          }}}}}},
+          {"musicResponsiveListItemRenderer":{"flexColumns":[
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"simpleText":"Overlay album"}}}
+          ],"overlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{
+            "playNavigationEndpoint":{"watchPlaylistEndpoint":{"playlistId":"OLAK5uy_example"}}
+          }}}}}}
+        ]}}]}}}
+        """#
+        let results = try YouTubeMusicCatalog.parseSearch(Data(fixture.utf8))
+        XCTAssertEqual(results.map(\.id), ["EtoB3U6FlKU", "OLAK5uy_example"])
+        XCTAssertEqual(results.first?.track?.videoId, "EtoB3U6FlKU")
+        XCTAssertNil(results.last?.track)
+        XCTAssertEqual(results.last?.subtitle, "Album")
+    }
+
     func testRadioContinuationParsesOrderAndStopsTokenCycles() throws {
         let initial = #"""
         {"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[
