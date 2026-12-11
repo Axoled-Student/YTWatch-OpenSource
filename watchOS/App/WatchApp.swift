@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct YTWatchWatchApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var selectedTab = 0
 
     init() {
         // Genuinely first: everything below — library decode, directory scan, WCSession,
@@ -41,7 +42,18 @@ struct YTWatchWatchApp: App {
 
     var body: some Scene {
         WindowGroup {
-            PlaylistListView()
+            TabView(selection: $selectedTab) {
+                PlaylistListView { selectedTab = 1 }
+                    .tag(0)
+                NavigationStack { WatchSearchView() }
+                    .tag(1)
+                NavigationStack { WatchStreamingSettings() }
+                    .tag(2)
+            }
+            .tabViewStyle(.page)
+            .onOpenURL { url in
+                if url.scheme == "ytwatch", url.host == "nowplaying" { selectedTab = 0 }
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

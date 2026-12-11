@@ -44,6 +44,7 @@ private struct NowPlayingMainPage: View {
             VStack(spacing: 6) {
                 HStack(spacing: 8) {
                     ArtworkThumb(videoId: player.currentTrack?.videoId, size: 40)
+                        .id(player.artworkRevision)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(player.currentTrack?.title ?? "Nothing playing")
                             .font(.system(size: 14, weight: .semibold))
@@ -58,6 +59,7 @@ private struct NowPlayingMainPage: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    if let track = player.currentTrack { CacheIndicator(track: track) }
                 }
 
                 PlaybackProgress()
@@ -87,6 +89,16 @@ private struct NowPlayingMainPage: View {
                 HStack(spacing: 6) {
                     OutputChip()
                     Spacer(minLength: 0)
+                    NavigationLink {
+                        QueueScreen()
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 32, height: 26)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Up Next")
                     Button {
                         withAnimation(.easeOut(duration: 0.2)) { darkScreen = true }
                     } label: {
@@ -122,6 +134,7 @@ private struct NowPlayingMainPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             ArtworkBackdrop(videoId: player.currentTrack?.videoId)
+                .id(player.artworkRevision)
         }
     }
 }
@@ -143,13 +156,12 @@ private struct TransportButton: View {
     }
 }
 
-/// Tap to flip between headphones and the built-in speaker.
 private struct OutputChip: View {
     @ObservedObject private var player = WatchPlayer.shared
 
     var body: some View {
-        Button {
-            player.setOutputMode(player.outputMode == .speaker ? .headphones : .speaker)
+        NavigationLink {
+            AudioOutputScreen()
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: player.outputMode.sfSymbol)
@@ -167,12 +179,75 @@ private struct OutputChip: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Audio output: \(player.outputMode.label). Tap to switch.")
+        .accessibilityLabel("Audio output: \(player.outputMode.label)")
     }
 
     private var chipText: String {
         guard player.outputMode == .speaker else { return "Headphones" }
         return player.volumeBoost == .off ? "Speaker" : "Speaker \(player.volumeBoost.shortLabel)"
+    }
+}
+
+private struct AudioOutputScreen: View {
+    var body: some View {
+        List {
+            OutputOption(mode: .headphones)
+            OutputOption(mode: .speaker)
+            Text("For AirPods or other Bluetooth headphones, choose Headphones. watchOS shows its route picker when needed.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text("The built-in speaker and screen-off playback depend on the Watch model, watchOS, and the current audio route.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            NavigationLink("Crown Volume") { VolumeScreen() }
+        }
+        .navigationTitle("Audio Output")
+    }
+}
+
+private struct QueueScreen: View {
+    @ObservedObject private var player = WatchPlayer.shared
+
+    var body: some View {
+        List {
+            if player.upNextTracks.isEmpty {
+                Text("Nothing queued").foregroundStyle(.secondary)
+            }
+            ForEach(player.upNextTracks) { track in
+                NavigationLink {
+                    QueueTrackActions(track: track)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(track.title).lineLimit(2)
+                            Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        CacheIndicator(track: track)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Up Next")
+    }
+}
+
+private struct QueueTrackActions: View {
+    let track: Track
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            Button("Play Next") {
+                WatchPlayer.shared.playTrackNext(videoId: track.videoId)
+                dismiss()
+            }
+            Button("Remove", role: .destructive) {
+                WatchPlayer.shared.removeFromQueue(videoId: track.videoId)
+                dismiss()
+            }
+        }
+        .navigationTitle(track.title)
     }
 }
 
@@ -443,13 +518,14 @@ private struct DimNowPlaying: View {
 
 private struct PlaybackProgress: View {
     @ObservedObject private var player = WatchPlayer.shared
+    @GestureState private var scrubTime: Double?
 
     private var duration: Double {
         player.duration.isFinite ? min(max(0, player.duration), 100_000_000) : 0
     }
 
     private var time: Double {
-        player.currentTime.isFinite ? min(max(0, player.currentTime), duration) : 0
+        scrubTime ?? (player.currentTime.isFinite ? min(max(0, player.currentTime), duration) : 0)
     }
 
     var body: some View {
@@ -460,8 +536,20 @@ private struct PlaybackProgress: View {
                     Capsule().fill(Color.ytRed)
                         .frame(width: duration > 0 ? geo.size.width * time / duration : 0)
                 }
+                .frame(height: 4)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($scrubTime) { value, state, _ in
+                            state = seekPosition(value.location.x, width: geo.size.width)
+                        }
+                        .onEnded { value in
+                            if duration > 0 { player.seek(to: seekPosition(value.location.x, width: geo.size.width)) }
+                        }
+                )
             }
-            .frame(height: 4)
+            .frame(height: 16)
             HStack {
                 Text(clock(time))
                 Spacer()
@@ -470,6 +558,21 @@ private struct PlaybackProgress: View {
             .font(.system(size: 9, weight: .medium, design: .monospaced))
             .foregroundStyle(Color(white: 0.55))
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Playback position")
+        .accessibilityValue(clock(time))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: player.seek(to: min(duration, time + 10))
+            case .decrement: player.seek(to: max(0, time - 10))
+            @unknown default: break
+            }
+        }
+    }
+
+    private func seekPosition(_ x: CGFloat, width: CGFloat) -> Double {
+        guard width > 0 else { return 0 }
+        return Double(min(1, max(0, x / width))) * duration
     }
 }
 

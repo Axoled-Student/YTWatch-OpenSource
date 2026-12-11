@@ -803,6 +803,7 @@ extension WatchSyncManager: WCSessionDelegate {
         }
         Task { @MainActor in
             self.isWatchReachable = reachable
+            ResolverSettings.shared.sync()
             for videoId in outstandingVideoIds {
                 self.transferringTrackIds.insert(videoId)
             }
@@ -919,11 +920,14 @@ extension WatchSyncManager: WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        let resolverURL = userInfo[ResolverSettings.messageKey] as? String
+        let resolverDate = userInfo[ResolverSettings.timestampKey] as? Double
         let typeStr = userInfo[WatchMessageKey.type.rawValue] as? String
         let videoIds = userInfo["videoIds"] as? [String]
         let videoId = userInfo["videoId"] as? String
         let success = userInfo["success"] as? Bool
         Task { @MainActor in
+            ResolverSettings.shared.receive(url: resolverURL, date: resolverDate)
             guard let typeStr, let type = WatchMessageType(rawValue: typeStr) else { return }
             switch type {
             case .downloadResult:

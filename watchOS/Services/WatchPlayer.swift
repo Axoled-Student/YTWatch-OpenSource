@@ -106,6 +106,37 @@ final class WatchPlayer: ObservableObject {
     }
     /// Bumped whenever the play queue is edited, so views re-read `upNextTracks`.
     @Published private(set) var queueRevision = 0
+    @Published var autoQueueOnline = UserDefaults.standard.object(forKey: "autoQueueOnline") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoQueueOnline, forKey: "autoQueueOnline")
+            guard onlineResolver != nil else { return }
+            if autoQueueOnline {
+                queue.append(suspendedOnlineIndices)
+                suspendedOnlineIndices = []
+                queueRevision += 1
+                extendOnlineQueueIfNeeded()
+            } else {
+                refillTask?.cancel()
+                refillTask = nil
+                waitingForRefill = false
+                suspendedOnlineIndices = queue.upNext(limit: queue.order.count)
+                queue.trimUpcoming()
+                queueRevision += 1
+                if finishedGeneration == playbackGeneration, isPlaying { stopPlayback() }
+            }
+        }
+    }
+    @Published private(set) var artworkRevision = 0
+    private var onlineResolver: MusicResolver?
+    private var onlineCandidates: [Track] = []
+    private var suspendedOnlineIndices: [Int] = []
+    private var relatedQueries: Set<String> = []
+    private var refillTask: Task<Void, Never>?
+    private var waitingForRefill = false
+    private var sourceTask: Task<Void, Never>?
+    private var currentStreamURL: URL?
+    private var streamStartedAt: Date?
+    private var streamCacheRequested = false
 
     // Sleep timer
     @Published var sleepTimerRemaining: TimeInterval? = nil
@@ -175,7 +206,8 @@ final class WatchPlayer: ObservableObject {
     private func applySessionCategory() {
         do {
             let session = AVAudioSession.sharedInstance()
-            // .longFormAudio forces a Bluetooth route; .default plays on the built-in speaker.
+            // Long-form audio presents the watchOS system route picker when headphones are needed.
+            // Default policy can use the built-in speaker where watchOS permits it; it does not force that route.
             let policy: AVAudioSession.RouteSharingPolicy = outputMode == .speaker ? .default : .longFormAudio
             try session.setCategory(.playback, mode: .default, policy: policy)
         } catch {
@@ -227,6 +259,7 @@ final class WatchPlayer: ObservableObject {
 
     /// The file to play for `track`: its boosted copy if one is ready and wanted.
     private func playbackURL(for track: Track) -> URL? {
+        if let currentStreamURL { return currentStreamURL }
         guard let raw = WatchFileReceiver.shared.audioURL(for: track.videoId) else { return nil }
         if let boost = activeBoost,
            let boosted = BoostRenderer.shared.cachedURL(videoId: track.videoId, boost: boost) {
@@ -238,6 +271,10 @@ final class WatchPlayer: ObservableObject {
     /// Reload the current song at the same position from the right file (original, or
     /// boosted copy — rendering it first if needed).
     private func refreshBoostForCurrentTrack() {
+        guard currentStreamURL == nil else {
+            if isPlaying { play() }
+            return
+        }
         guard let track = currentTrack,
               let raw = WatchFileReceiver.shared.audioURL(for: track.videoId) else { return }
         let gen = playbackGeneration
@@ -425,6 +462,7 @@ final class WatchPlayer: ObservableObject {
     // MARK: - Playback control
 
     func load(playlist: Playlist, startAt index: Int = 0) {
+        resetOnlineQueue()
         currentPlaylist = playlist
         consecutiveFailures = 0
         playbackWatchdog.userTookControl()
@@ -436,6 +474,61 @@ final class WatchPlayer: ObservableObject {
         }
         currentIndex = idx
         playTrack(at: currentIndex)
+    }
+
+    func playOnline(_ track: Track, from results: [Track], resolver: MusicResolver) {
+        resetOnlineQueue()
+        onlineResolver = resolver
+        onlineCandidates = results
+        isShuffled = false
+        repeatMode = .none
+        consecutiveFailures = 0
+        playbackWatchdog.userTookControl()
+        let next = autoQueueOnline ? StreamingQueue.additions(from: results, excluding: [track.videoId], limit: 12) : []
+        currentPlaylist = Playlist(id: "__online_search__", title: "Online Search", thumbnailURL: nil, tracks: [track] + next)
+        buildQueue(startingAt: 0)
+        playTrack(at: 0)
+    }
+
+    private func resetOnlineQueue() {
+        refillTask?.cancel()
+        refillTask = nil
+        waitingForRefill = false
+        onlineResolver = nil
+        onlineCandidates = []
+        suspendedOnlineIndices = []
+        relatedQueries = []
+    }
+
+    private func extendOnlineQueueIfNeeded() {
+        guard autoQueueOnline, let resolver = onlineResolver, let track = currentTrack,
+              queue.upNext(limit: 3).count < 3 else { return }
+        appendOnlineCandidates(onlineCandidates)
+        guard queue.upNext(limit: 3).count < 3, refillTask == nil else { return }
+        // This resolver has no related endpoint or pagination; search by artist once per queue.
+        let query = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, relatedQueries.insert(query.lowercased()).inserted else { return }
+        refillTask = Task { [weak self] in
+            let results = try? await resolver.search(query)
+            guard let self, !Task.isCancelled else { return }
+            self.refillTask = nil
+            if let results { self.appendOnlineCandidates(results) }
+            if self.waitingForRefill {
+                self.waitingForRefill = false
+                if self.isPlaying { self.advanceQueue(forward: true, reason: "online queue refilled") }
+            }
+        }
+    }
+
+    private func appendOnlineCandidates(_ candidates: [Track]) {
+        guard var playlist = currentPlaylist else { return }
+        let additions = StreamingQueue.additions(from: candidates, excluding: Set(playlist.tracks.map(\.videoId)), limit: 12)
+        guard !additions.isEmpty else { return }
+        let start = playlist.tracks.count
+        playlist.tracks.append(contentsOf: additions)
+        queue.append(Array(start..<playlist.tracks.count))
+        currentPlaylist = playlist
+        queueRevision += 1
     }
 
     /// Shuffle every downloaded track across ALL albums/playlists and play them in
@@ -468,6 +561,7 @@ final class WatchPlayer: ObservableObject {
         }
 
         let synthetic = Playlist(id: id, title: title, thumbnailURL: nil, tracks: tracks)
+        resetOnlineQueue()
         isShuffled = true
         repeatMode = .all
         currentPlaylist = synthetic
@@ -508,6 +602,10 @@ final class WatchPlayer: ObservableObject {
     func play() {
         routeLossPauseDate = nil
         playbackWatchdog.userTookControl()
+        if sourceTask != nil {
+            isPlaying = true
+            return
+        }
         if activationTimeout != nil {
             // A previous item's AVPlayerItem can still be installed during a handoff.
             // Let the pending activation complete instead of replaying that old item.
@@ -557,6 +655,7 @@ final class WatchPlayer: ObservableObject {
         playbackWatchdog.userTookControl()
         player?.pause()
         isPlaying = false
+        waitingForRefill = false
         updateNowPlaying()
         WatchBreadcrumb.settled()
     }
@@ -571,6 +670,7 @@ final class WatchPlayer: ObservableObject {
     }
 
     func previous() {
+        waitingForRefill = false
         playbackWatchdog.userTookControl()
         if currentTime > 3 {
             seek(to: 0)
@@ -694,6 +794,7 @@ final class WatchPlayer: ObservableObject {
     // MARK: - Private
 
     private func availableIndices(in playlist: Playlist) -> [Int] {
+        if onlineResolver != nil { return Array(playlist.tracks.indices) }
         let availableIds = WatchFileReceiver.shared.cachedOrFreshTrackIds()
         return playlist.tracks.indices.filter {
             availableIds.contains(playlist.tracks[$0].videoId)
@@ -703,10 +804,12 @@ final class WatchPlayer: ObservableObject {
     private func buildQueue(startingAt index: Int) {
         let avail = currentPlaylist.map { availableIndices(in: $0) } ?? []
         queue.build(availableIndices: avail, startAt: index, shuffled: isShuffled, using: &rng)
+        if onlineResolver != nil, !autoQueueOnline { queue.trimUpcoming() }
     }
 
     private func advanceQueue(forward: Bool, reason: String = "unspecified") {
         CrashBreadcrumb.mark(.advancingQueue)
+        if forward { extendOnlineQueueIfNeeded() }
         guard let playlist = currentPlaylist else { return }
         let avail = availableIndices(in: playlist)
         let result = queue.advance(
@@ -723,7 +826,13 @@ final class WatchPlayer: ObservableObject {
         case .endReached:
             // End of queue in .none mode. Auto-continue with an endless library
             // shuffle if enabled; otherwise move to the next album, then stop.
-            if autoPlaySimilar && currentPlaylist?.id != "__auto_mix__" {
+            if onlineResolver != nil {
+                if refillTask != nil && isPlaying {
+                    waitingForRefill = true
+                } else {
+                    stopPlayback()
+                }
+            } else if autoPlaySimilar && currentPlaylist?.id != "__auto_mix__" {
                 beginAutoMix()
             } else {
                 stopPlayback()
@@ -748,25 +857,31 @@ final class WatchPlayer: ObservableObject {
         // a user presses Next and advance a second time.
         playbackGeneration += 1
         let gen = playbackGeneration
+        sourceTask?.cancel()
+        sourceTask = nil
+        cancelActivationTimeout()
+        currentStreamURL = nil
+        streamStartedAt = nil
+        streamCacheRequested = false
+        waitingForRefill = false
         boostPreparing = false
         let track = playlist.tracks[index]
-        guard let url = WatchFileReceiver.shared.audioURL(for: track.videoId) else {
+        let receiver = WatchFileReceiver.shared
+        var localURL = receiver.audioURL(for: track.videoId)
+        if let url = localURL {
+            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            if !AudioFileGate.isValid(sizeBytes: bytes) {
+                receiver.deleteCorruptAudioFile(videoId: track.videoId)
+                if onlineResolver == nil { receiver.requestRedownload(videoIds: [track.videoId]) }
+                localURL = nil
+            }
+        }
+        guard localURL != nil || onlineResolver != nil else {
             // The queue only offers tracks the availability cache says are on disk, so
             // reaching here means that cache is stale. Drop it, or every subsequent
             // advance keeps picking missing tracks until the skip guard stops playback.
             WatchFileReceiver.shared.invalidateAvailabilityCache()
             handleUnplayable(track: track, reason: "not downloaded")
-            return
-        }
-
-        // Verify file is not empty/truncated before handing it to AVPlayer.
-        // A truncated m4a is the main way a bad file can destabilize playback.
-        let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-        guard AudioFileGate.isValid(sizeBytes: fileSize) else {
-            // Too small to be real audio — delete it and ask the phone to re-send.
-            WatchFileReceiver.shared.deleteCorruptAudioFile(videoId: track.videoId)
-            WatchFileReceiver.shared.requestRedownload(videoIds: [track.videoId])
-            handleUnplayable(track: track, reason: "file truncated (\(fileSize)b)")
             return
         }
 
@@ -811,6 +926,21 @@ final class WatchPlayer: ObservableObject {
         // Update Now Playing immediately so it shows even before audio starts
         updateNowPlaying()
 
+        if let resolver = onlineResolver {
+            extendOnlineQueueIfNeeded()
+            Task { @MainActor [weak self] in
+                guard await receiver.cacheStreamArtwork(for: track), let self, self.playbackGeneration == gen else { return }
+                self.cachedArtwork = nil
+                self.artworkRevision += 1
+                self.updateNowPlaying()
+            }
+            if localURL == nil {
+                startStream(track: track, resolver: resolver, generation: gen)
+                return
+            }
+        }
+        guard let url = localURL else { return }
+
         guard let boost = activeBoost else {
             activateSessionAndPlay(url: url, generation: gen)
             return
@@ -833,6 +963,33 @@ final class WatchPlayer: ObservableObject {
             if rendered == nil { WatchDiagnostics.shared.log("  boost unavailable — playing original") }
             self.activateSessionAndPlay(url: rendered ?? url, generation: gen)
             self.prepareUpcomingBoost()
+        }
+    }
+
+    private func startStream(track: Track, resolver: MusicResolver, generation: Int) {
+        let formatID = ResolverSettings.shared.formatID
+        let useStream: @MainActor (URL?) -> Void = { [weak self] url in
+            guard let self, self.playbackGeneration == generation else { return }
+            self.sourceTask = nil
+            guard let url else {
+                self.error = "This track has no playable stream."
+                self.handleUnplayable(track: track, reason: "invalid stream")
+                return
+            }
+            self.currentStreamURL = url
+            self.activateSessionAndPlay(url: url, generation: generation)
+        }
+        if formatID.isEmpty {
+            // The resolver's unqualified stream is its highest available format.
+            useStream(resolver.streamURL(track.videoId))
+        } else {
+            player?.pause()
+            sourceTask = Task {
+                let catalog = try? await resolver.resolve(track.videoId)
+                guard !Task.isCancelled else { return }
+                let url = catalog?.preferred(formatID).flatMap { resolver.streamURL(track.videoId, format: $0) }
+                useStream(url ?? resolver.streamURL(track.videoId))
+            }
         }
     }
 
@@ -870,6 +1027,8 @@ final class WatchPlayer: ObservableObject {
     }
 
     private func stopPlayback() {
+        sourceTask?.cancel()
+        sourceTask = nil
         tearDownPlayer()
         isPlaying = false
         currentTime = 0
@@ -921,6 +1080,8 @@ final class WatchPlayer: ObservableObject {
         cancelActivationTimeout()
 
         let avPlayer = ensurePlayer()
+        avPlayer.automaticallyWaitsToMinimizeStalling = !url.isFileURL
+        streamStartedAt = url.isFileURL ? nil : Date()
         removeItemObservers()
 
         WatchDiagnostics.shared.log("  creating player item")
@@ -929,7 +1090,7 @@ final class WatchPlayer: ObservableObject {
         // Some downloaded AAC files report twice their audio length through AVAsset.
         // AVAudioFile reads the actual frame count without decoding the song. Set the
         // native end time before playback so even a moving clock cannot play the tail.
-        if let audio = try? AVAudioFile(forReading: url) {
+        if url.isFileURL, let audio = try? AVAudioFile(forReading: url) {
             let seconds = Double(audio.length) / audio.processingFormat.sampleRate
             if seconds.isFinite, seconds > 0 {
                 item.forwardPlaybackEndTime = CMTime(seconds: seconds, preferredTimescale: 44_100)
@@ -979,13 +1140,13 @@ final class WatchPlayer: ObservableObject {
                     // duration BEFORE publishing Now Playing, otherwise the lock screen
                     // gets a 0-duration entry with a dead scrubber for those tracks.
                     // Persisting is deferred, so this stays cheap.
-                    if self.knownTrackDuration <= 0 {
+                    if self.knownTrackDuration <= 0 || !url.isFileURL {
                         let actual = EndOfItemDetector.effectiveEndTime(
                             itemDuration: dur, playbackEndTime: self.playerItem?.forwardPlaybackEndTime.seconds
                         )
                         if let actual {
                             self.duration = actual
-                            if let vid = self.currentTrack?.videoId, actual < 100_000 {
+                            if url.isFileURL, let vid = self.currentTrack?.videoId, actual < 100_000 {
                                 WatchFileReceiver.shared.updateTrackDuration(videoId: vid, duration: Int(actual.rounded()))
                             }
                         }
@@ -1007,9 +1168,11 @@ final class WatchPlayer: ObservableObject {
                     let failed = self.currentTrack
                     print("[Player] \u{2717} \(failed?.title ?? "?"): \(msg)")
                     // Corrupt file — delete it + ask the phone to re-send a clean copy.
-                    if let vid = failed?.videoId, !vid.isEmpty {
+                    if url.isFileURL, let vid = failed?.videoId, !vid.isEmpty {
                         WatchFileReceiver.shared.deleteCorruptAudioFile(videoId: vid)
                         WatchFileReceiver.shared.requestRedownload(videoIds: [vid])
+                    } else {
+                        self.error = "Couldn’t stream this track. Check your connection."
                     }
                     self.handleUnplayable(track: failed ?? Track(id: "", videoId: "", title: "?", artist: "", durationSeconds: 0), reason: "load failed")
                 default:
@@ -1039,6 +1202,9 @@ final class WatchPlayer: ObservableObject {
             Task { @MainActor in
                 guard let self, self.currentTrack != nil, let player = self.player else { return }
                 let t = player.currentTime().seconds
+                if let started = self.streamStartedAt, self.isPlaying,
+                   player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                   Date().timeIntervalSince(started) < 60 { return }
 
                 // Watchdog first: it covers the stopped-player case the stall detector
                 // ignores. If it changed track, this tick's samples are stale.
@@ -1121,6 +1287,10 @@ final class WatchPlayer: ObservableObject {
         guard currentTrack != nil, !t.isNaN else { return }
         if isPlaying, abs(t - currentTime) > 0.05 { lastAudibleAt = Date() }
         currentTime = t
+        if isPlaying, t > 0, !streamCacheRequested, let url = currentStreamURL, let track = currentTrack {
+            streamCacheRequested = true
+            WatchFileReceiver.shared.cacheStream(url, track: track)
+        }
         var needsNowPlayingUpdate = false
 
         // Fall back to container duration only when metadata duration is unknown.
@@ -1183,7 +1353,8 @@ final class WatchPlayer: ObservableObject {
         let statedLength = knownTrackDuration > 0 ? knownTrackDuration : duration
         // AVFoundation reports NaN/infinity for an unknown duration, and Int() traps on both.
         let statedWhole = statedLength.isFinite && statedLength < 100_000 ? Int(statedLength) : 0
-        if currentTime > 1, WatchFileReceiver.isTruncated(actualSeconds: currentTime, expectedSeconds: statedWhole),
+        if currentStreamURL == nil, currentTime > 1,
+           WatchFileReceiver.isTruncated(actualSeconds: currentTime, expectedSeconds: statedWhole),
            let videoId = currentTrack?.videoId {
             WatchDiagnostics.shared.log("ENDED EARLY — \(WatchDiagnostics.seconds(currentTime)) of \(WatchDiagnostics.seconds(statedLength)); requesting a fresh copy")
             WatchFileReceiver.shared.requestRedownload(videoIds: [videoId])
@@ -1435,11 +1606,15 @@ final class WatchPlayer: ObservableObject {
 
     private func saveLastPlayed() {
         guard let track = currentTrack, let playlist = currentPlaylist else { return }
+        let savedPlaylist = onlineResolver == nil ? playlist : WatchFileReceiver.shared.availablePlaylists.first {
+            $0.tracks.contains { $0.videoId == track.videoId }
+        }
+        guard let savedPlaylist, let savedIndex = savedPlaylist.tracks.firstIndex(where: { $0.videoId == track.videoId }) else { return }
         let state: [String: Any] = [
-            "playlistId": playlist.id,
+            "playlistId": savedPlaylist.id,
             "trackVideoId": track.videoId,
             "currentTime": currentTime,
-            "currentIndex": currentIndex
+            "currentIndex": savedIndex
         ]
         UserDefaults.standard.set(state, forKey: "lastPlayedState")
     }
