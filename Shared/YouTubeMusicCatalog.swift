@@ -85,24 +85,25 @@ struct YouTubeMusicCatalog {
         return data
     }
 
-    static func context(visitorData: String = "") -> [String: Any] {
+    static func context(visitorData: String = "", locale: Locale = .current) -> [String: Any] {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyyMMdd"
-        let region: String?
+        let region: String
         let language: String?
         if #available(macOS 13, iOS 16, watchOS 9, *) {
-            region = Locale.current.region?.identifier
-            language = Locale.current.language.languageCode?.identifier
+            region = locale.region?.identifier ?? "TW"
+            language = locale.language.languageCode?.identifier
         } else {
-            region = Locale.current.regionCode
-            language = Locale.current.languageCode
+            region = locale.regionCode ?? "TW"
+            language = locale.languageCode
         }
-        let interfaceLanguage = language == "zh" ? (region == "CN" ? "zh-CN" : "zh-TW") : (language ?? "en")
+        let interfaceLanguage = language == "zh" ? (region == "CN" ? "zh-CN" : "zh-TW")
+            : (language ?? (region == "TW" ? "zh-TW" : "en"))
         var client = [
             "clientName": "WEB_REMIX", "clientVersion": "1.\(formatter.string(from: Date())).01.00",
-            "hl": interfaceLanguage, "gl": region ?? "US",
+            "hl": interfaceLanguage, "gl": region,
             "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36,gzip(gfe)"
         ]
         if !visitorData.isEmpty { client["visitorData"] = visitorData }

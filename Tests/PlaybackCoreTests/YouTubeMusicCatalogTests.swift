@@ -3,6 +3,22 @@ import XCTest
 @testable import PlaybackCore
 
 final class YouTubeMusicCatalogTests: XCTestCase {
+    func testContextUsesDeviceLanguageAndRegionWithTaiwanFallback() throws {
+        for (identifier, language, region) in [
+            ("zh-Hant-TW", "zh-TW", "TW"),
+            ("en-TW", "en", "TW"),
+            ("zh-Hans-CN", "zh-CN", "CN"),
+            ("en-US", "en", "US"),
+            ("zh", "zh-TW", "TW"),
+            ("", "zh-TW", "TW"),
+        ] {
+            let context = YouTubeMusicCatalog.context(locale: Locale(identifier: identifier))
+            let client = try XCTUnwrap(context["client"] as? [String: String])
+            XCTAssertEqual(client["hl"], language, identifier)
+            XCTAssertEqual(client["gl"], region, identifier)
+        }
+    }
+
     func testSearchParsesCardAndUnfilteredItemSections() throws {
         let fixture = #"""
         {"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[

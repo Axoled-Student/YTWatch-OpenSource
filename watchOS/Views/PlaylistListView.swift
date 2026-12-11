@@ -70,6 +70,24 @@ struct PlaylistListView: View {
                             .font(.footnote.weight(.semibold))
                             .buttonStyle(.bordered)
 
+                            if searchText.isEmpty, let recent = recentlyPlayedPlaylist {
+                                SectionLabel(title: "Recently Played")
+                                ForEach(recent.tracks.prefix(3)) { track in
+                                    Button {
+                                        if let index = recent.tracks.firstIndex(where: { $0.videoId == track.videoId }) {
+                                            player.load(playlist: recent, startAt: index)
+                                        }
+                                    } label: {
+                                        SearchTrackRow(track: track, playlistTitle: "On Watch")
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                NavigationLink(destination: TrackListView(playlist: recent)) {
+                                    SmartPlaylistRow(title: "All Recents", icon: "clock.arrow.circlepath", count: recent.tracks.count)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
                             if searchText.isEmpty {
                                 if !receiver.onlinePlaylists.isEmpty {
                                     SectionLabel(title: "YouTube Music")
@@ -183,25 +201,6 @@ struct PlaylistListView: View {
                                         )
                                     )
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            // Recently Played smart playlist
-                            if searchText.isEmpty, let recent = recentlyPlayedPlaylist {
-                                SectionLabel(title: "Recently Played")
-                                ForEach(recent.tracks.prefix(3)) { track in
-                                    Button {
-                                        if let index = recent.tracks.firstIndex(where: { $0.videoId == track.videoId }) {
-                                            player.load(playlist: recent, startAt: index)
-                                        }
-                                    } label: {
-                                        SearchTrackRow(track: track, playlistTitle: "On Watch")
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                NavigationLink(destination: TrackListView(playlist: recent)) {
-                                    SmartPlaylistRow(title: "All Recents", icon: "clock.arrow.circlepath", count: recent.tracks.count)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -441,7 +440,8 @@ private struct NowPlayingCard: View {
                             Text(track.title)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(track.artist)
                                 .font(.system(size: 10))
                                 .foregroundStyle(Color(white: 0.5))
