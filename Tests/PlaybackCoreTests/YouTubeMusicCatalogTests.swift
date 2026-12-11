@@ -48,6 +48,22 @@ final class YouTubeMusicCatalogTests: XCTestCase {
         XCTAssertEqual(results.last?.subtitle, "Album")
     }
 
+    func testSearchReadsAlbumFromThirdFlexColumn() throws {
+        let fixture = #"""
+        {"contents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[
+          {"musicResponsiveListItemRenderer":{"flexColumns":[
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Fly Away","navigationEndpoint":{"watchEndpoint":{"videoId":"cMg8KaMdDYo"}}}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"simpleText":"Anjulie"}}},
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Fly Away EP","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_example"}}}]}}}
+          ]}}
+        ]}}]}}}
+        """#
+        let track = try YouTubeMusicCatalog.parseSearch(Data(fixture.utf8)).first?.track
+        XCTAssertEqual(track?.artist, "Anjulie")
+        XCTAssertEqual(track?.album, "Fly Away EP")
+        XCTAssertEqual(track?.albumId, "MPREb_example")
+    }
+
     func testRadioContinuationParsesOrderAndStopsTokenCycles() throws {
         let initial = #"""
         {"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[

@@ -200,9 +200,10 @@ struct YouTubeMusicCatalog {
             let artists = artistRuns.compactMap { $0["text"] as? String }.joined(separator: ", ")
             let artist = artists.nonEmpty ?? details.first { !["Song", "Video"].contains($0) && duration($0) == 0 } ?? ""
             let artistId = ((artistRuns.first?["navigationEndpoint"] as? Object)?["browseEndpoint"] as? Object)?["browseId"] as? String
-            let albumRun = detail.first {
+            let albumRun = (detail + flex.dropFirst(2).flatMap { $0 }).first {
                 let endpoint = (($0["navigationEndpoint"] as? Object)?["browseEndpoint"] as? Object)
-                return (endpoint?["browseId"] as? String)?.hasPrefix("MPRE") == true
+                guard let id = endpoint?["browseId"] as? String else { return false }
+                return id.hasPrefix("MPRE") || id.hasPrefix("OLAK")
             }
             let albumId = ((albumRun?["navigationEndpoint"] as? Object)?["browseEndpoint"] as? Object)?["browseId"] as? String
             guard let track = track(videoId, title, artist, length, thumbnail, artistId: artistId,
