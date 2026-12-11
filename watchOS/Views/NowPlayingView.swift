@@ -189,9 +189,16 @@ private struct TransportButton: View {
 
 private struct OutputButton: View {
     @ObservedObject private var player = WatchPlayer.shared
+    @State private var showSpeakerHelp = false
 
     var body: some View {
-        Button { player.toggleAudioOutput() } label: {
+        Button {
+            if player.outputMode == .speaker, player.activeAudioOutput == .headphones {
+                showSpeakerHelp = true
+            } else {
+                player.toggleAudioOutput()
+            }
+        } label: {
             Image(systemName: player.activeAudioOutput?.sfSymbol ?? "airplay.audio")
                 .font(.system(size: 19, weight: .medium))
                 .frame(width: 44, height: 34)
@@ -200,6 +207,11 @@ private struct OutputButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Audio output: \(player.activeAudioOutput?.label ?? "No active route")")
         .accessibilityHint("Switch between Bluetooth headphones and the watch speaker")
+        .alert("Headphones still connected", isPresented: $showSpeakerHelp) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Disconnect your headphones if you want to use the Watch speaker. watchOS controls the active output.")
+        }
     }
 }
 
@@ -337,6 +349,9 @@ private struct NowPlayingOptionsPage: View {
     }
 
     private var speakerStatus: String {
+        if player.activeAudioOutput == .headphones {
+            return "watchOS is still using headphones. Disconnect them to use the Watch speaker."
+        }
         if runtime.isRunning {
             if let end = runtime.expiresAt {
                 return "Keeps playing with the screen off until \(end.formatted(date: .omitted, time: .shortened)). Open YTWatch to extend."
