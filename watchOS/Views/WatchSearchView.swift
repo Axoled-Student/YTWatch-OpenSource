@@ -7,6 +7,7 @@ struct WatchSearchView: View {
     @State private var results: [YouTubeMusicCatalog.Result] = []
     @State private var filter: YouTubeMusicCatalog.Filter = .all
     @State private var usingFallback = false
+    @State private var personalized = false
     @State private var loading = false
     @State private var failed = false
     @State private var retry = 0
@@ -31,6 +32,8 @@ struct WatchSearchView: View {
                 } else if !query.isEmpty {
                     if usingFallback {
                         Text("Resolver songs only").font(.caption2).foregroundStyle(.secondary)
+                    } else if personalized {
+                        Text("Personalized via iPhone").font(.caption2).foregroundStyle(.secondary)
                     }
                     if results.isEmpty {
                         Text("No results").foregroundStyle(.secondary)
@@ -70,13 +73,21 @@ struct WatchSearchView: View {
             results = []
             failed = false
             usingFallback = false
+            personalized = false
             loading = !requested.isEmpty
             guard !requested.isEmpty else { return }
             do {
                 try await Task.sleep(for: .milliseconds(300))
                 let found: [YouTubeMusicCatalog.Result]
                 do {
-                    found = try await YouTubeMusicCatalog().search(requested, filter: requestedFilter)
+                    let request = WatchSearchProxy.Request(query: requested, filter: requestedFilter)
+                    let result = try await WatchSearchProxy.search(
+                        phone: { await WatchFileReceiver.shared.personalizedSearch(request) },
+                        anonymous: { try await YouTubeMusicCatalog().search(requested, filter: requestedFilter) }
+                    )
+                    try Task.checkCancellation()
+                    found = result.results
+                    personalized = result.personalized
                 } catch {
                     try Task.checkCancellation()
                     let fallback = try await resolver.search(requested)

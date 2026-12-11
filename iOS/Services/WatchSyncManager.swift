@@ -944,6 +944,25 @@ extension WatchSyncManager: WCSessionDelegate {
         }
     }
 
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                             replyHandler: @escaping ([String: Any]) -> Void) {
+        guard let data = message[WatchSearchProxy.messageKey] as? Data,
+              let request = WatchSearchProxy.Request.decode(data) else {
+            self.session(session, didReceiveMessage: message)
+            replyHandler([:])
+            return
+        }
+        nonisolated(unsafe) let reply = replyHandler
+        Task { @MainActor in
+            guard let results = try? await YTMusicClient.shared.personalizedSearch(request),
+                  let data = WatchSearchProxy.encodeResults(results) else {
+                reply([:])
+                return
+            }
+            reply([WatchSearchProxy.messageKey: data])
+        }
+    }
+
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         let resolverURL = userInfo[ResolverSettings.messageKey] as? String
         let resolverDate = userInfo[ResolverSettings.timestampKey] as? Double

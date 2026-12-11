@@ -186,6 +186,14 @@ final class YTMusicClient: NSObject, ObservableObject {
         try await YouTubeMusicCatalog().search(query, filter: filter)
     }
 
+    func personalizedSearch(_ request: WatchSearchProxy.Request) async throws -> [YouTubeMusicCatalog.Result]? {
+        guard isAuthenticated else { return nil }
+        let body = YouTubeMusicCatalog.searchBody(request.query, filter: request.filter)
+        let data = try await ytmRequest(endpoint: "search", body: body, timeout: 3.5)
+        guard isAuthenticated else { return nil }
+        return try YouTubeMusicCatalog.parseSearch(data)
+    }
+
     func fetchHomeFeed() async throws -> [Playlist] {
         let data = try await ytmRequest(endpoint: "browse", body: ["browseId": "FEmusic_home"])
         return try parsePlaylistsFromBrowse(data)
@@ -661,9 +669,10 @@ final class YTMusicClient: NSObject, ObservableObject {
 
     // MARK: - HTTP
 
-    private func ytmRequest(endpoint: String, body: [String: Any]) async throws -> Data {
+    private func ytmRequest(endpoint: String, body: [String: Any], timeout: TimeInterval? = nil) async throws -> Data {
         let url = URL(string: "https://music.youtube.com/youtubei/v1/\(endpoint)?prettyPrint=false")!
         var request = URLRequest(url: url)
+        if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("*/*", forHTTPHeaderField: "Accept")

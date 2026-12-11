@@ -63,6 +63,25 @@ final class WatchFileReceiver: NSObject, ObservableObject {
 
     private static var fm: FileManager { .default }
 
+    func personalizedSearch(_ request: WatchSearchProxy.Request) async -> Data? {
+        guard WCSession.isSupported() else { return nil }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isReachable else {
+            WatchDiagnostics.shared.log("search proxy: iPhone unreachable")
+            return nil
+        }
+        guard let data = request.encoded() else { return nil }
+        let reply = await WatchSearchProxy.reply { complete in
+            session.sendMessage([WatchSearchProxy.messageKey: data], replyHandler: { @Sendable message in
+                complete(message[WatchSearchProxy.messageKey] as? Data)
+            }, errorHandler: { @Sendable _ in complete(nil) })
+        }
+        if !Task.isCancelled {
+            WatchDiagnostics.shared.log(reply == nil ? "search proxy: no personalized reply" : "search proxy: personalized reply")
+        }
+        return reply
+    }
+
     override init() {
         super.init()
         // Activate first. Activation is asynchronous, and it is what lets a crash report

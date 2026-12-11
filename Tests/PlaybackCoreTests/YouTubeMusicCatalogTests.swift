@@ -3,6 +3,40 @@ import XCTest
 @testable import PlaybackCore
 
 final class YouTubeMusicCatalogTests: XCTestCase {
+    func testWatchProxyRoundTripsSearchAndBoundsReply() throws {
+        let request = WatchSearchProxy.Request(query: "少女", filter: .songs)
+        XCTAssertEqual(WatchSearchProxy.Request.decode(try XCTUnwrap(request.encoded())), request)
+        XCTAssertNil(WatchSearchProxy.Request(query: String(repeating: "x", count: 5_000), filter: .all).encoded())
+        let rows = (0..<40).map { YouTubeMusicCatalog.Result(id: "\($0)", title: "Song", subtitle: "Artist",
+                                                            thumbnailURL: nil, track: nil, top: $0 == 0) }
+        let data = try XCTUnwrap(WatchSearchProxy.encodeResults(rows))
+        XCTAssertEqual(try JSONDecoder().decode([YouTubeMusicCatalog.Result].self, from: data),
+                       Array(rows.prefix(30)))
+        let large = YouTubeMusicCatalog.Result(id: "large", title: String(repeating: "x", count: 20_000),
+                                               subtitle: "", thumbnailURL: nil, track: nil)
+        let bounded = try XCTUnwrap(WatchSearchProxy.encodeResults([rows[0], large, large]))
+        XCTAssertEqual(try JSONDecoder().decode([YouTubeMusicCatalog.Result].self, from: bounded), [rows[0], large])
+    }
+
+    @MainActor
+    func testWatchProxyFallsBackOnMissingInvalidAndTimedOutReplies() async throws {
+        let anonymous = [YouTubeMusicCatalog.Result(id: "anonymous", title: "Song", subtitle: "",
+                                                    thumbnailURL: nil, track: nil)]
+        let timedOut = await WatchSearchProxy.reply(timeoutNanoseconds: 10_000_000) { _ in }
+        XCTAssertNil(timedOut)
+        let invalid = Data("not JSON".utf8)
+        for data in [nil, invalid, timedOut] {
+            let result = try await WatchSearchProxy.search(phone: { data }, anonymous: { anonymous })
+            XCTAssertEqual(result.results, anonymous)
+            XCTAssertFalse(result.personalized)
+        }
+        let empty = try XCTUnwrap(WatchSearchProxy.encodeResults([]))
+        let result = try await WatchSearchProxy.search(phone: { await WatchSearchProxy.reply { $0(empty) } },
+                                                       anonymous: { XCTFail("Valid reply fell back"); return anonymous })
+        XCTAssertTrue(result.personalized)
+        XCTAssertTrue(result.results.isEmpty)
+    }
+
     func testContextUsesDeviceLanguageAndRegionWithTaiwanFallback() throws {
         for (identifier, language, region) in [
             ("zh-Hant-TW", "zh-TW", "TW"),

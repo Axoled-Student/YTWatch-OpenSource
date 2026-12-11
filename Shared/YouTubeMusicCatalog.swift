@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 struct YouTubeMusicCatalog {
-    enum Filter: String, CaseIterable, Hashable {
+    enum Filter: String, CaseIterable, Hashable, Codable, Sendable {
         case all = "All", songs = "Songs", videos = "Videos", albums = "Albums", artists = "Artists"
 
         var params: String? {
@@ -18,7 +18,7 @@ struct YouTubeMusicCatalog {
         }
     }
 
-    struct Result: Identifiable {
+    struct Result: Identifiable, Codable, Equatable, Sendable {
         let id: String
         let title: String
         let subtitle: String
@@ -60,9 +60,13 @@ struct YouTubeMusicCatalog {
     }
 
     func search(_ query: String, filter: Filter) async throws -> [Result] {
+        try await Self.parseSearch(request("search", Self.searchBody(query, filter: filter)))
+    }
+
+    static func searchBody(_ query: String, filter: Filter) -> [String: String] {
         var body = ["query": query]
         body["params"] = filter.params
-        return try Self.parseSearch(await request("search", body))
+        return body
     }
 
     func radio(seed: String, continuation: String?) async throws -> RadioPage {
@@ -267,4 +271,76 @@ struct YouTubeMusicCatalog {
 
 private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+enum WatchSearchProxy {
+    static let messageKey = "ytmPersonalizedSearch"
+    private static let requestLimit = 4_096
+    private static let replyLimit = 32_000
+
+    struct Request: Codable, Equatable, Sendable {
+        let query: String
+        let filter: YouTubeMusicCatalog.Filter
+
+        func encoded() -> Data? {
+            guard let data = try? JSONEncoder().encode(self), data.count <= WatchSearchProxy.requestLimit else { return nil }
+            return data
+        }
+
+        static func decode(_ data: Data) -> Self? {
+            guard data.count <= WatchSearchProxy.requestLimit,
+                  let request = try? JSONDecoder().decode(Self.self, from: data),
+                  !request.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return request
+        }
+    }
+
+    static func encodeResults(_ results: [YouTubeMusicCatalog.Result]) -> Data? {
+        let encoder = JSONEncoder()
+        var bounded = Array(results.prefix(30))
+        while let data = try? encoder.encode(bounded) {
+            if data.count <= replyLimit { return data }
+            guard !bounded.isEmpty else { return nil }
+            bounded.removeLast()
+            if bounded.isEmpty { return nil }
+        }
+        return nil
+    }
+
+    @MainActor
+    static func search(
+        phone: () async -> Data?,
+        anonymous: () async throws -> [YouTubeMusicCatalog.Result]
+    ) async throws -> (results: [YouTubeMusicCatalog.Result], personalized: Bool) {
+        try Task.checkCancellation()
+        let data = await phone()
+        try Task.checkCancellation()
+        if let data, data.count <= replyLimit,
+           let results = try? JSONDecoder().decode([YouTubeMusicCatalog.Result].self, from: data) {
+            return (results, true)
+        }
+        return (try await anonymous(), false)
+    }
+
+    @MainActor
+    static func reply(
+        timeoutNanoseconds: UInt64 = 4_000_000_000,
+        send: (@escaping @Sendable (Data?) -> Void) -> Void
+    ) async -> Data? {
+        let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let timer = Task {
+            try await Task.sleep(nanoseconds: timeoutNanoseconds)
+            continuation.finish()
+        }
+        defer {
+            timer.cancel()
+            continuation.finish()
+        }
+        send { data in
+            if let data { continuation.yield(data) }
+            continuation.finish()
+        }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next()
+    }
 }
