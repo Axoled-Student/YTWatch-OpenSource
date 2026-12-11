@@ -108,6 +108,15 @@ public struct PlaybackQueue: Equatable, Sendable {
         order.remove(at: qpos)
     }
 
+    public mutating func append(_ indices: [Int]) {
+        var seen = Set(order)
+        order.append(contentsOf: indices.filter { $0 >= 0 && seen.insert($0).inserted })
+    }
+
+    public mutating func trimUpcoming() {
+        order = Array(order.prefix(position + 1))
+    }
+
     /// Move a queued track to play immediately after the current one.
     public mutating func moveToNext(trackIndex: Int) {
         guard let qpos = order.firstIndex(of: trackIndex), qpos > position else { return }

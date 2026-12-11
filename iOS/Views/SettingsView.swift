@@ -37,6 +37,11 @@ struct SettingsView: View {
 
                 ScrollView {
                     VStack(spacing: 24) {
+                        SettingsSection(title: "Watch Music Server") {
+                            ResolverURLEditor()
+                                .padding(14)
+                        }
+
                         // Account card
                         SettingsSection(title: "Account") {
                             AccountRow(client: client)

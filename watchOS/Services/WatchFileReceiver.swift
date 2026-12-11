@@ -41,6 +41,8 @@ final class WatchFileReceiver: NSObject, ObservableObject {
         return groups
     }
     private var _cachedTrackIds: Set<String>?
+    @Published private(set) var streamCache = StreamCacheBookkeeping()
+    static let streamCachePlaylistID = "__stream_cache__"
 
     private let fm = FileManager.default
 
@@ -180,6 +182,50 @@ final class WatchFileReceiver: NSObject, ObservableObject {
     func thumbnailURL(for videoId: String) -> URL? {
         let url = Self.thumbnailDirectory.appendingPathComponent("\(videoId).jpg")
         return fm.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func cacheStream(_ url: URL, track: Track) {
+        let id = track.videoId
+        guard MusicResolver.validVideoID(id), streamCache.begin(id, isCached: isAvailable(id)) else { return }
+        Task {
+            defer { streamCache.finish(id) }
+            do {
+                let request = URLRequest(url: url, timeoutInterval: 120)
+                let (file, response) = try await URLSession.shared.download(for: request)
+                defer { try? fm.removeItem(at: file) }
+                let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard let http = response as? HTTPURLResponse,
+                      StreamCacheBookkeeping.accepts(status: http.statusCode, mime: http.mimeType,
+                                                    bytes: bytes, expectedBytes: http.expectedContentLength),
+                      !isAvailable(id) else { return }
+                let destination = Self.audioDirectory.appendingPathComponent("\(id).m4a")
+                try Self.installFile(from: file, at: destination)
+                audioBytesOnDisk += Int64(bytes)
+                markFileAvailable(videoId: id)
+                upsertTrackDeferred(track, playlistId: Self.streamCachePlaylistID, playlistTitle: "Cached Music", indexInPlaylist: -1)
+                scheduleLibraryFlush()
+                flushLibraryNow()
+                WatchDiagnostics.shared.log("cached stream \(id)")
+            } catch {
+                WatchDiagnostics.shared.log("stream cache failed for \(id): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func cacheStreamArtwork(for track: Track) async -> Bool {
+        let id = track.videoId
+        guard MusicResolver.validVideoID(id), thumbnailURL(for: id) == nil,
+              let address = track.thumbnailURL, let url = URL(string: address), url.scheme == "https" else { return false }
+        do {
+            let (file, response) = try await URLSession.shared.download(from: url)
+            defer { try? fm.removeItem(at: file) }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.mimeType == "image/jpeg" else { return false }
+            let destination = Self.thumbnailDirectory.appendingPathComponent("\(id).jpg")
+            try Self.installFile(from: file, at: destination)
+            return true
+        } catch {
+            return false
+        }
     }
 
     func deletePlaylist(_ playlist: Playlist) {
@@ -946,6 +992,7 @@ extension WatchFileReceiver: WCSessionDelegate {
         Task { @MainActor in
             WatchDiagnostics.shared.sendCrashReportIfPending()
             self.requestMissingMetadataIfNeeded()
+            ResolverSettings.shared.sync()
         }
     }
 
@@ -1097,6 +1144,11 @@ extension WatchFileReceiver: WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if let url = userInfo[ResolverSettings.messageKey] as? String {
+            let date = userInfo[ResolverSettings.timestampKey] as? Double
+            Task { @MainActor in ResolverSettings.shared.receive(url: url, date: date) }
+            return
+        }
         handleIncomingMessage(userInfo)
     }
 

@@ -20,6 +20,8 @@
     <true/>
     <key>WKCompanionAppBundleIdentifier</key>
     <string>com.andre.ytwatch.app</string>
+    <key>WKRunsIndependentlyOfCompanionApp</key>
+    <true/>
     <!-- Fallback App Group for Xcode builds; sideloaded builds derive it at runtime. -->
     <key>YTAppGroupID</key>
     <string>$(APP_GROUP_ID)</string>

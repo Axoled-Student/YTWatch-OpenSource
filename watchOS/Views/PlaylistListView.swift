@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct PlaylistListView: View {
+    let selectSearch: () -> Void
     @ObservedObject private var receiver = WatchFileReceiver.shared
     @ObservedObject private var player = WatchPlayer.shared
     @State private var isRefreshing = false
@@ -63,10 +64,15 @@ struct PlaylistListView: View {
                         Text("No music yet")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Color(white: 0.6))
-                        Text("Sync a playlist from the iPhone app.")
+                        Text("Play from Search or sync a playlist from your iPhone.")
                             .font(.system(size: 11))
                             .foregroundStyle(Color(white: 0.3))
                             .multilineTextAlignment(.center)
+
+                        Button(action: selectSearch) {
+                            Label("Search Music", systemImage: "magnifyingglass")
+                        }
+                        .tint(Color.ytRed)
 
                         // Also offered here: an empty library usually means sync failed,
                         // which is precisely when the log is worth having.
@@ -106,6 +112,12 @@ struct PlaylistListView: View {
                                 NowPlayingCard(track: track)
                             }
 
+                            Button(action: selectSearch) {
+                                Label("Search Music", systemImage: "magnifyingglass")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .tint(Color.ytRed)
+
                             // Search bar
                             Button {
                                 withAnimation { showSearch.toggle() }
@@ -113,7 +125,7 @@ struct PlaylistListView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "magnifyingglass")
                                         .font(.system(size: 10, weight: .medium))
-                                    Text("Search")
+                                        Text("Search Library")
                                         .font(.system(size: 11, weight: .medium))
                                     Spacer()
                                 }
@@ -347,7 +359,7 @@ struct PlaylistListView: View {
                     }
                 }
             }
-            .navigationTitle("YTWatch")
+            .navigationTitle("Library")
             // The widget opens ytwatch://nowplaying.
             .navigationDestination(isPresented: $openNowPlaying) {
                 NowPlayingScreen()
