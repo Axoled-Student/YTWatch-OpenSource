@@ -9,7 +9,6 @@ struct PlaylistListView: View {
     @State private var searchText = ""
     @State private var showSearch = false
     @State private var diagnosticsMessage: String?
-    @State private var openNowPlaying = false
 
     private var filteredPlaylists: [Playlist] {
         let all = receiver.availablePlaylists
@@ -343,15 +342,6 @@ struct PlaylistListView: View {
             }
             .navigationTitle("Library")
             .navigationBarTitleDisplayMode(.inline)
-            // The widget opens ytwatch://nowplaying.
-            .navigationDestination(isPresented: $openNowPlaying) {
-                NowPlayingScreen()
-            }
-            .onOpenURL { url in
-                guard url.scheme == "ytwatch", url.host == "nowplaying",
-                      player.currentTrack != nil else { return }
-                openNowPlaying = true
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if isRefreshing {
@@ -405,6 +395,7 @@ struct PlaylistListView: View {
 private struct NowPlayingCard: View {
     let track: Track
     @ObservedObject private var player = WatchPlayer.shared
+    @Environment(\.openNowPlaying) private var openNowPlaying
 
     private var fraction: Double {
         let d = player.duration, t = player.currentTime
@@ -415,7 +406,7 @@ private struct NowPlayingCard: View {
     var body: some View {
         VStack(spacing: 7) {
             HStack(spacing: 8) {
-                NavigationLink(destination: NowPlayingScreen()) {
+                Button(action: openNowPlaying) {
                     HStack(spacing: 8) {
                         if let img = WatchThumbnailCache.shared.image(for: track.videoId) {
                             Image(uiImage: img)
@@ -657,7 +648,7 @@ private struct OnlinePlaylistRow: View {
 private struct OnlinePlaylistScreen: View {
     let playlist: Playlist
     @ObservedObject private var player = WatchPlayer.shared
-    @State private var showPlayer = false
+    @Environment(\.openNowPlaying) private var openNowPlaying
 
     var body: some View {
         List {
@@ -668,7 +659,7 @@ private struct OnlinePlaylistScreen: View {
                 let track = playlist.tracks[index]
                 Button {
                     player.playOnlinePlaylist(playlist, at: index, resolver: ResolverSettings.shared.resolver)
-                    showPlayer = true
+                    openNowPlaying()
                 } label: {
                     HStack(spacing: 8) {
                         OnlineLibraryArtwork(url: track.thumbnailURL, symbol: "music.note")
@@ -684,7 +675,6 @@ private struct OnlinePlaylistScreen: View {
         }
         .navigationTitle(playlist.title)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: $showPlayer) { NowPlayingScreen() }
     }
 }
 

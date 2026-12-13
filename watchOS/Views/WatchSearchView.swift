@@ -11,7 +11,7 @@ struct WatchSearchView: View {
     @State private var loading = false
     @State private var failed = false
     @State private var retry = 0
-    @State private var showPlayer = false
+    @Environment(\.openNowPlaying) private var openNowPlaying
 
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -42,7 +42,7 @@ struct WatchSearchView: View {
                         if let track = result.track {
                             Button {
                                 player.playOnline(track, from: results.compactMap(\.track), resolver: settings.resolver)
-                                showPlayer = true
+                                openNowPlaying()
                             } label: {
                                 resultCard(result)
                             }
@@ -57,11 +57,10 @@ struct WatchSearchView: View {
             .padding(.horizontal, 8)
         }
         .navigationTitle("Search")
-        .navigationDestination(isPresented: $showPlayer) { NowPlayingScreen() }
         .toolbar {
             if player.currentTrack != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showPlayer = true } label: { Image(systemName: "play.circle") }
+                    Button(action: openNowPlaying) { Image(systemName: "play.circle") }
                         .accessibilityLabel("Now Playing")
                 }
             }
