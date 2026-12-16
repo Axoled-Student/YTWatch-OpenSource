@@ -4,6 +4,7 @@ import SwiftUI
 struct YTWatchWatchApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = 0
+    @State private var showNowPlaying = false
 
     init() {
         // Genuinely first: everything below — library decode, directory scan, WCSession,
@@ -51,8 +52,18 @@ struct YTWatchWatchApp: App {
                     .tag(2)
             }
             .tabViewStyle(.page)
+            .environment(\.openNowPlaying) {
+                showNowPlaying = true
+            }
+            .fullScreenCover(isPresented: $showNowPlaying) {
+                NavigationStack {
+                    NowPlayingScreen()
+                }
+            }
             .onOpenURL { url in
-                if url.scheme == "ytwatch", url.host == "nowplaying" { selectedTab = 0 }
+                if url.scheme == "ytwatch", url.host == "nowplaying", WatchPlayer.shared.currentTrack != nil {
+                    showNowPlaying = true
+                }
             }
         }
         .onChange(of: scenePhase) { _, phase in

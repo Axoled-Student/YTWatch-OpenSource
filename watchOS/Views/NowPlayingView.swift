@@ -1,16 +1,30 @@
 import SwiftUI
 import WatchKit
 
+private struct OpenNowPlayingActionKey: EnvironmentKey {
+    static let defaultValue: @MainActor @Sendable () -> Void = {}
+}
+
+extension EnvironmentValues {
+    var openNowPlaying: @MainActor @Sendable () -> Void {
+        get { self[OpenNowPlayingActionKey.self] }
+        set { self[OpenNowPlayingActionKey.self] = newValue }
+    }
+}
+
 /// Now Playing, in three states:
-/// - Normal: artwork backdrop, big transport controls; scroll down for options.
+/// - Normal: artwork backdrop, big transport controls; scroll down for options, swipe right for volume.
 /// - Dimmed: shown automatically when the wrist is down (Always On) and on demand via the
 ///   Dark Screen option. Black, low-contrast, nothing animating, so it costs little battery and
 ///   watchOS keeps the app frontmost instead of returning to the watch face.
 struct NowPlayingScreen: View {
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    @Environment(\.dismiss) private var dismiss
     @State private var darkScreen = false
+    @State private var horizontalPage: HorizontalPage = .player
     @State private var page: Page = .player
 
+    private enum HorizontalPage { case player, volume }
     private enum Page { case player, options }
 
     var body: some View {
@@ -20,18 +34,38 @@ struct NowPlayingScreen: View {
                     .contentShape(Rectangle())
                     .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { darkScreen = false } }
             } else {
-                TabView(selection: $page) {
-                    NowPlayingMainPage {
-                        withAnimation { page = .options }
-                    }
-                    .tag(Page.player)
-                    NowPlayingOptionsPage(darkScreen: $darkScreen)
+                TabView(selection: $horizontalPage) {
+                    TabView(selection: $page) {
+                        NowPlayingMainPage {
+                            withAnimation { page = .options }
+                        }
+                        .tag(Page.player)
+                        NowPlayingOptionsPage(
+                            darkScreen: $darkScreen,
+                            showVolume: { withAnimation { horizontalPage = .volume } }
+                        )
                         .tag(Page.options)
+                    }
+                    .tabViewStyle(.verticalPage)
+                    .tag(HorizontalPage.player)
+
+                    VolumeScreen(isActive: horizontalPage == .volume)
+                        .tag(HorizontalPage.volume)
                 }
-                .tabViewStyle(.verticalPage)
+                .tabViewStyle(.page)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !isLuminanceReduced && !darkScreen {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .accessibilityLabel("Back")
+                }
+            }
+        }
         .toolbar(darkScreen ? .hidden : .automatic, for: .navigationBar)
         .persistentSystemOverlays(darkScreen ? .hidden : .automatic)
     }
@@ -267,6 +301,7 @@ private struct NowPlayingOptionsPage: View {
     @ObservedObject private var player = WatchPlayer.shared
     @ObservedObject private var runtime = SpeakerRuntime.shared
     @Binding var darkScreen: Bool
+    let showVolume: () -> Void
 
     var body: some View {
         ScrollView {
@@ -285,7 +320,7 @@ private struct NowPlayingOptionsPage: View {
                     .foregroundStyle(Color(white: 0.65))
                     .fixedSize(horizontal: false, vertical: true)
 
-                NavigationLink(destination: VolumeScreen()) {
+                Button(action: showVolume) {
                     OptionRow(symbol: "speaker.wave.3.fill", title: "Volume")
                 }
                 .buttonStyle(.plain)
@@ -427,23 +462,37 @@ private struct BoostOption: View {
     }
 }
 
-/// Volume on its own screen: the volume control takes over the Digital Crown, and here
-/// the back button always gets you out.
+/// Volume on its own horizontal page: the volume control only mounts while this page is
+/// active so it takes over the Digital Crown here without hijacking vertical paging on the player.
 private struct VolumeScreen: View {
     @ObservedObject private var player = WatchPlayer.shared
+    var isActive = true
 
     var body: some View {
         VStack(spacing: 10) {
-            SystemVolumeControl()
-                .frame(width: 80, height: 80)
+            if isActive {
+                SystemVolumeControl()
+                    .frame(width: 80, height: 80)
+            } else {
+                Image(systemName: "speaker.wave.3.fill")
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(Color(white: 0.6))
+                    .frame(width: 80, height: 80)
+            }
             Text(player.outputMode == .speaker ? "Watch speaker" : "Headphones")
                 .font(.system(size: 13, weight: .semibold))
             Text("Turn the Digital Crown")
                 .font(.system(size: 11))
-                .foregroundStyle(Color(white: 0.5))
+                .foregroundStyle(Color(white: 0.65))
         }
+        .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("Volume")
+        .background {
+            ArtworkBackdrop(videoId: player.currentTrack?.videoId)
+                .id(player.artworkRevision)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("nowPlayingVolumePage")
     }
 }
 
@@ -499,10 +548,14 @@ private struct OptionRow: View {
 /// mode, headphone volume otherwise. Turn the Digital Crown while it's focused.
 private struct SystemVolumeControl: WKInterfaceObjectRepresentable {
     func makeWKInterfaceObject(context: Context) -> WKInterfaceVolumeControl {
-        WKInterfaceVolumeControl(origin: .local)
+        let control = WKInterfaceVolumeControl(origin: .local)
+        control.focus()
+        return control
     }
 
-    func updateWKInterfaceObject(_ wkInterfaceObject: WKInterfaceVolumeControl, context: Context) {}
+    func updateWKInterfaceObject(_ wkInterfaceObject: WKInterfaceVolumeControl, context: Context) {
+        wkInterfaceObject.focus()
+    }
 }
 
 // MARK: - Dimmed (Always On / dark screen)

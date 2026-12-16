@@ -45,7 +45,7 @@ final class WatchThumbnailCache {
 struct TrackListView: View {
     let playlist: Playlist
     @ObservedObject private var player = WatchPlayer.shared
-    @State private var showNowPlaying = false
+    @Environment(\.openNowPlaying) private var openNowPlaying
 
     var body: some View {
         ZStack {
@@ -58,7 +58,7 @@ struct TrackListView: View {
                         guard !playlist.tracks.isEmpty else { return }
                         player.load(playlist: playlist, startAt: Int.random(in: 0..<playlist.tracks.count))
                         if !player.isShuffled { player.toggleShuffle() }
-                        showNowPlaying = true
+                        openNowPlaying()
                     }) {
                         HStack(spacing: 6) {
                             Image(systemName: "shuffle")
@@ -81,7 +81,7 @@ struct TrackListView: View {
                     ForEach(Array(playlist.tracks.enumerated()), id: \.element.id) { index, track in
                         Button(action: {
                             player.load(playlist: playlist, startAt: index)
-                            showNowPlaying = true
+                            openNowPlaying()
                         }) {
                             WatchTrackRow(
                                 track: track,
@@ -94,7 +94,7 @@ struct TrackListView: View {
                     // Open now playing if something is playing from this playlist
                     if let current = player.currentTrack,
                        playlist.tracks.contains(where: { $0.id == current.id }) {
-                        NavigationLink(destination: NowPlayingScreen()) {
+                        Button(action: openNowPlaying) {
                             HStack(spacing: 6) {
                                 Image(systemName: "waveform")
                                     .font(.system(size: 10, weight: .bold))
@@ -143,9 +143,6 @@ struct TrackListView: View {
         }
         .navigationTitle(playlist.title)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: $showNowPlaying) {
-            NowPlayingScreen()
-        }
     }
 }
 
