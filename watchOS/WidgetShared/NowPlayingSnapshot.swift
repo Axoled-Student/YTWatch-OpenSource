@@ -13,6 +13,8 @@
 import Foundation
 
 struct NowPlayingSnapshot: Codable, Sendable, Equatable {
+    static let widgetKind = "NowPlaying"
+
     struct Item: Codable, Sendable, Hashable {
         var videoId: String
         var title: String
@@ -50,21 +52,70 @@ struct NowPlayingSnapshot: Codable, Sendable, Equatable {
 
 /// The App Group container shared by the Watch app and its widget.
 ///
-/// The group's name depends on how the app was signed. WatchBridge (isideload) appends
-/// the team ID to every bundle ID and creates `group.<rewritten iPhone app ID>`, e.g.
-/// `group.com.andre.ytwatch.app.ABCDE12345`; an Xcode build uses APP_GROUP_ID from
-/// project.yml. Try each and use the first one this process is entitled to.
+/// The group's name depends on how the app was signed:
+/// - WatchBridge (isideload) appends the team ID to every bundle ID and creates
+///   `group.<rewritten iPhone app ID>`, e.g. `group.com.andre.ytwatch.app.ABCDE12345`.
+/// - Xcode builds use `APP_GROUP_ID` from `project.yml`.
+/// - Resigned/sideloaded builds (zsign, FlareStore, Ad-Hoc/Enterprise profiles) carry
+///   their own `com.apple.security.application-groups` inside `embedded.mobileprovision`.
+/// Try each candidate and use the first one this process is actually entitled to.
 enum SharedContainer {
-    static let groupIdentifier: String? = {
+    static func appGroups(fromProvisioningProfileData data: Data) -> [String] {
+        let xmlStart = Data("<?xml".utf8)
+        let plistStart = Data("<plist".utf8)
+        let plistEnd = Data("</plist>".utf8)
+        let start = data.range(of: xmlStart)?.lowerBound ?? data.range(of: plistStart)?.lowerBound
+        guard let start,
+              let end = data.range(of: plistEnd, options: .backwards, in: start..<data.endIndex)?.upperBound else {
+            return []
+        }
+        let plistData = Data(data[start..<end])
+        guard let root = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+              let entitlements = root["Entitlements"] as? [String: Any],
+              let groups = entitlements["com.apple.security.application-groups"] as? [String] else {
+            return []
+        }
+        return groups.filter { !$0.isEmpty }
+    }
+
+    static func provisionedAppGroups(in bundle: Bundle = .main) -> [String] {
+        guard let url = bundle.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url) else {
+            return []
+        }
+        return appGroups(fromProvisioningProfileData: data)
+    }
+
+    static func candidateGroupIdentifiers(
+        bundleIdentifier: String?,
+        configuredGroupID: String?,
+        provisionedGroups: [String]
+    ) -> [String] {
         var candidates: [String] = []
-        if let id = Bundle.main.bundleIdentifier, let range = id.range(of: ".watchkitapp") {
-            candidates.append("group." + id[..<range.lowerBound])
+        func appendUnique(_ id: String?) {
+            guard let id, !id.isEmpty, !id.contains("$("), !candidates.contains(id) else { return }
+            candidates.append(id)
         }
-        if let configured = Bundle.main.object(forInfoDictionaryKey: "YTAppGroupID") as? String,
-           !configured.isEmpty, !configured.contains("$(") {
-            candidates.append(configured)
+        if let id = bundleIdentifier, let range = id.range(of: ".watchkitapp") {
+            appendUnique("group." + id[..<range.lowerBound])
         }
-        return candidates.first {
+        appendUnique(configuredGroupID)
+        for group in provisionedGroups {
+            appendUnique(group)
+        }
+        return candidates
+    }
+
+    static func candidateGroupIdentifiers(in bundle: Bundle = .main) -> [String] {
+        candidateGroupIdentifiers(
+            bundleIdentifier: bundle.bundleIdentifier,
+            configuredGroupID: bundle.object(forInfoDictionaryKey: "YTAppGroupID") as? String,
+            provisionedGroups: provisionedAppGroups(in: bundle)
+        )
+    }
+
+    static let groupIdentifier: String? = {
+        candidateGroupIdentifiers().first {
             FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil
         }
     }()
@@ -76,18 +127,26 @@ enum SharedContainer {
         return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id)
     }
 
+    /// Namespace inside the App Group container so shared sideload profiles don't collide
+    /// with other apps using the same group.
+    private static var storageDirectory: URL? {
+        containerURL?.appendingPathComponent("YTWatch", isDirectory: true)
+    }
+
     private static var snapshotURL: URL? {
-        containerURL?.appendingPathComponent("nowplaying.json")
+        storageDirectory?.appendingPathComponent("nowplaying.json")
     }
 
     static var artworkDirectory: URL? {
-        guard let dir = containerURL?.appendingPathComponent("Artwork", isDirectory: true) else { return nil }
+        guard let dir = storageDirectory?.appendingPathComponent("Artwork", isDirectory: true) else { return nil }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
     static func artworkURL(for videoId: String) -> URL? {
-        artworkDirectory?.appendingPathComponent("\(videoId).jpg")
+        storageDirectory?
+            .appendingPathComponent("Artwork", isDirectory: true)
+            .appendingPathComponent("\(videoId).jpg")
     }
 
     static func read() -> NowPlayingSnapshot? {
@@ -95,8 +154,16 @@ enum SharedContainer {
         return try? JSONDecoder().decode(NowPlayingSnapshot.self, from: data)
     }
 
-    static func write(_ snapshot: NowPlayingSnapshot) {
-        guard let url = snapshotURL, let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: url, options: .atomic)
+    @discardableResult
+    static func write(_ snapshot: NowPlayingSnapshot) -> Bool {
+        guard let dir = storageDirectory, let url = snapshotURL,
+              let data = try? JSONEncoder().encode(snapshot) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 }

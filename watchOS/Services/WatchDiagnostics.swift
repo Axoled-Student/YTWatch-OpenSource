@@ -99,6 +99,7 @@ final class WatchDiagnostics: ObservableObject {
         lines.append("Playlist rows (duplicates counted): \(receiver.availablePlaylists.reduce(0) { $0 + $1.tracks.count })")
         lines.append(String(format: "Audio storage: %.0f MB", receiver.usedMB))
         lines.append(String(format: "Free space: %.0f MB", receiver.freeDeviceStorageMB))
+        lines.append("Widget App Group: \(SharedContainer.groupIdentifier ?? "none")")
 
         if let crash = CrashBreadcrumb.summary {
             lines.append("Last unexpected stop: \(crash)")

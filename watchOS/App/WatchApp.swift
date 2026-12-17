@@ -74,6 +74,11 @@ struct YTWatchWatchApp: App {
                 WatchPlayer.shared.refreshSleepTimer()
                 // Renew the speaker keep-alive session if it expired while the screen was off.
                 WatchPlayer.shared.appBecameActive()
+                WidgetPublisher.shared.schedule()
+            case .inactive:
+                // Wrist down / Crown press to Smart Stack: push the latest state before
+                // watchOS takes the snapshot or suspends the app.
+                WidgetPublisher.shared.publishNow()
             case .background:
                 // Screen-off/wrist-down is when playback problems are reported, so record
                 // the transition — it's what correlates a stop with the app backgrounding.
