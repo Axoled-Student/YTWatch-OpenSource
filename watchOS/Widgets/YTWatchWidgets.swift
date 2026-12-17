@@ -87,7 +87,7 @@ struct NowPlayingProvider: TimelineProvider {
         }
 
         let queue = [current] + snap.upNext
-        var start = snap.trackStartDate
+        var start = min(snap.trackStartDate, now)
         var index = 0
         // Skip tracks the prediction says have already finished.
         while index < queue.count, queue[index].duration > 0,
@@ -110,7 +110,7 @@ struct NowPlayingProvider: TimelineProvider {
                 state: .playing, item: item, trackStart: start, pausedElapsed: 0,
                 outputMode: snap.outputMode,
                 relevance: TimelineEntryRelevance(
-                    score: 100, duration: end.map { $0.timeIntervalSince(max(now, start)) } ?? 600)))
+                    score: 100, duration: max(1, end.map { $0.timeIntervalSince(max(now, start)) } ?? 600))))
             guard let end else { break } // can't predict past a track of unknown length
             start = end
             if entries.count >= 12 { break }
@@ -332,7 +332,7 @@ private func clock(_ seconds: Double) -> String {
 
 struct NowPlayingWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "NowPlaying", provider: NowPlayingProvider()) { entry in
+        StaticConfiguration(kind: NowPlayingSnapshot.widgetKind, provider: NowPlayingProvider()) { entry in
             NowPlayingWidgetView(entry: entry)
         }
         .configurationDisplayName("Now Playing")
