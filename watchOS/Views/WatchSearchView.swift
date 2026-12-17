@@ -17,16 +17,32 @@ struct WatchSearchView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 5) {
-                TextField("Search music", text: $text)
-                    .font(.footnote)
-                    .padding(.horizontal, 6)
-                    .accessibilityIdentifier("watchMusicSearch")
+            LazyVStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 4) {
+                    TextField("Search music", text: $text)
+                        .font(.footnote)
+                        .accessibilityIdentifier("watchMusicSearch")
+                    if !text.isEmpty {
+                        Button {
+                            text = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
                 if !query.isEmpty {
                     filterChips
                 }
                 if loading {
                     ProgressView("Searching…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 8)
                 } else if failed {
                     Button("Search failed. Retry") { retry += 1 }
                 } else if !query.isEmpty {
@@ -57,12 +73,10 @@ struct WatchSearchView: View {
             .padding(.horizontal, 8)
         }
         .navigationTitle("Search")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if player.currentTrack != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: openNowPlaying) { Image(systemName: "play.circle") }
-                        .accessibilityLabel("Now Playing")
-                }
+            ToolbarItem(placement: .topBarTrailing) {
+                NowPlayingToolbarButton()
             }
         }
         .task(id: SearchRequest(query: query, baseURL: settings.baseURL, filter: filter, retry: retry)) {
@@ -107,14 +121,14 @@ struct WatchSearchView: View {
 
     private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 ForEach(YouTubeMusicCatalog.Filter.allCases, id: \.self) { item in
                     Button { filter = item } label: {
                         Text(item.rawValue)
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(filter == item ? Color.white : Color.white.opacity(0.15), in: Capsule())
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(filter == item ? Color.white : Color.white.opacity(0.16), in: Capsule())
                             .foregroundStyle(filter == item ? Color.black : Color.white)
                     }
                     .buttonStyle(.plain)
@@ -131,13 +145,13 @@ struct WatchSearchView: View {
             }
             resultRow(result)
         }
-        .padding(5)
-        .background(.white.opacity(result.top ? 0.14 : 0.06), in: RoundedRectangle(cornerRadius: 8))
+        .padding(7)
+        .background(.white.opacity(result.top ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: 10))
         .contentShape(Rectangle())
     }
 
     private func resultRow(_ result: YouTubeMusicCatalog.Result) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             thumbnail(for: result)
             VStack(alignment: .leading, spacing: 2) {
                 Text(result.title)
@@ -151,7 +165,7 @@ struct WatchSearchView: View {
     }
 
     private func thumbnail(for result: YouTubeMusicCatalog.Result) -> some View {
-        let size: CGFloat = result.top ? 42 : 28
+        let size: CGFloat = result.top ? 42 : 30
         return AsyncImage(url: result.thumbnailURL.flatMap { URL(string: $0) }) { phase in
             if let image = phase.image {
                 image.resizable().scaledToFill()
@@ -197,19 +211,90 @@ struct CacheIndicator: View {
 struct WatchStreamingSettings: View {
     @ObservedObject private var settings = ResolverSettings.shared
     @ObservedObject private var player = WatchPlayer.shared
+    @ObservedObject private var receiver = WatchFileReceiver.shared
+    @State private var isRefreshing = false
+    @State private var diagnosticsMessage: String?
 
     var body: some View {
         List {
             Section("Playback") {
+                Toggle("Watch Speaker", isOn: Binding(
+                    get: { player.outputMode == .speaker },
+                    set: { player.setOutputMode($0 ? .speaker : .headphones) }
+                ))
+                .tint(Color.ytRed)
+
+                Toggle("Auto-Play Similar", isOn: $player.autoPlaySimilar)
+                    .tint(Color.ytRed)
+
                 Toggle("Auto queue", isOn: $player.autoQueueOnline)
+                    .tint(Color.ytRed)
+
                 NavigationLink("Streaming quality") { WatchQualityPicker() }
+                NavigationLink("Sleep Timer") { SleepTimerView() }
             }
+
+            Section("Library") {
+                NavigationLink(destination: StorageManagementView()) {
+                    HStack {
+                        Text("Storage")
+                        Spacer()
+                        Text(String(format: "%.0f MB", receiver.cachedUsedMB))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Button {
+                    isRefreshing = true
+                    receiver.rescanFiles(force: true)
+                    Task {
+                        try? await Task.sleep(nanoseconds: 600_000_000)
+                        withAnimation { isRefreshing = false }
+                    }
+                } label: {
+                    HStack {
+                        Text("Rescan Library")
+                        Spacer()
+                        if isRefreshing {
+                            ProgressView().scaleEffect(0.6)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
             Section("Music Server") {
                 ResolverURLEditor()
                     .buttonStyle(.bordered)
             }
+
+            Section("Diagnostics") {
+                Button {
+                    WatchDiagnostics.shared.sendToPhone(reason: "manual")
+                    diagnosticsMessage = WatchDiagnostics.shared.lastExportSummary
+                } label: {
+                    Label("Send Diagnostics", systemImage: "square.and.arrow.up")
+                }
+                if let diagnosticsMessage {
+                    Text(diagnosticsMessage)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Text("v\(AppVersion.display)")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+            }
         }
         .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NowPlayingToolbarButton()
+            }
+        }
     }
 }
 

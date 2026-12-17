@@ -16,15 +16,25 @@ struct ArtistListView: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 4) {
-                TextField("Search artists", text: $query)
-                    .font(.system(size: 12))
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color(white: 0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        List {
+            Section {
+                HStack(spacing: 4) {
+                    TextField("Search artists", text: $query)
+                        .font(.footnote)
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
 
                 // One button cycles the sort: three segments don't fit a Watch row.
                 Button {
@@ -33,37 +43,38 @@ struct ArtistListView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.up.arrow.down")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                         Text("Sort: \(sort.rawValue)")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.footnote.weight(.medium))
                         Spacer()
                     }
                     .foregroundStyle(Color.ytRed)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
                 }
-                .buttonStyle(.plain)
+            }
 
+            Section {
                 ForEach(shown) { artist in
                     NavigationLink(destination: TrackListView(playlist: Playlist(
                         id: "__artist__\(artist.id)", title: artist.name, thumbnailURL: nil, tracks: artist.tracks
                     ))) {
                         WatchArtistRow(artist: artist)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 if shown.isEmpty {
                     Text("No artists match")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.4))
-                        .padding(.top, 8)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 8)
         }
-        .background(Color.black.ignoresSafeArea())
         .navigationTitle("Artists")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NowPlayingToolbarButton()
+            }
+        }
     }
 }
 
@@ -89,23 +100,19 @@ private struct WatchArtistRow: View {
                     )
                 }
             }
-            .frame(width: 32, height: 32)
+            .frame(width: 30, height: 30)
             .clipShape(Circle())
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(artist.name)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Text("\(artist.tracks.count) \(artist.tracks.count == 1 ? "song" : "songs")")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color(white: 0.38))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color(white: 0.09))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }

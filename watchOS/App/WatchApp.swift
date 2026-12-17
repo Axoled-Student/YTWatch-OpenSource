@@ -1,10 +1,16 @@
 import SwiftUI
 
+enum WatchRoute: Hashable {
+    case nowPlaying
+    case search
+    case settings
+}
+
 @main
 struct YTWatchWatchApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedTab = 0
-    @State private var showNowPlaying = false
+    @State private var navigationPath = NavigationPath()
+    @State private var isNowPlayingTop = false
 
     init() {
         // Genuinely first: everything below — library decode, directory scan, WCSession,
@@ -43,26 +49,32 @@ struct YTWatchWatchApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView(selection: $selectedTab) {
-                PlaylistListView { selectedTab = 1 }
-                    .tag(0)
-                NavigationStack { WatchSearchView() }
-                    .tag(1)
-                NavigationStack { WatchStreamingSettings() }
-                    .tag(2)
-            }
-            .tabViewStyle(.page)
-            .environment(\.openNowPlaying) {
-                showNowPlaying = true
-            }
-            .fullScreenCover(isPresented: $showNowPlaying) {
-                NavigationStack {
-                    NowPlayingScreen()
+            NavigationStack(path: $navigationPath) {
+                PlaylistListView(
+                    openSearch: { navigationPath.append(WatchRoute.search) },
+                    openSettings: { navigationPath.append(WatchRoute.settings) }
+                )
+                .navigationDestination(for: WatchRoute.self) { route in
+                    switch route {
+                    case .nowPlaying:
+                        NowPlayingScreen()
+                            .onAppear { isNowPlayingTop = true }
+                            .onDisappear { isNowPlayingTop = false }
+                    case .search:
+                        WatchSearchView()
+                    case .settings:
+                        WatchStreamingSettings()
+                    }
                 }
+            }
+            .environment(\.openNowPlaying) {
+                guard !isNowPlayingTop else { return }
+                navigationPath.append(WatchRoute.nowPlaying)
             }
             .onOpenURL { url in
                 if url.scheme == "ytwatch", url.host == "nowplaying", WatchPlayer.shared.currentTrack != nil {
-                    showNowPlaying = true
+                    guard !isNowPlayingTop else { return }
+                    navigationPath.append(WatchRoute.nowPlaying)
                 }
             }
         }

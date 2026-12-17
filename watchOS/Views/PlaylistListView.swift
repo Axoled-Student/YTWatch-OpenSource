@@ -1,39 +1,29 @@
 import SwiftUI
 import UIKit
 
+/// Shared top-right toolbar button that jumps straight to Now Playing from any screen.
+struct NowPlayingToolbarButton: View {
+    @ObservedObject private var player = WatchPlayer.shared
+    @Environment(\.openNowPlaying) private var openNowPlaying
+
+    var body: some View {
+        if player.currentTrack != nil {
+            Button(action: openNowPlaying) {
+                Image(systemName: "waveform")
+                    .foregroundStyle(Color.ytRed)
+                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+            }
+            .accessibilityLabel("Now Playing")
+        }
+    }
+}
+
 struct PlaylistListView: View {
-    let selectSearch: () -> Void
+    let openSearch: () -> Void
+    let openSettings: () -> Void
     @ObservedObject private var receiver = WatchFileReceiver.shared
     @ObservedObject private var player = WatchPlayer.shared
-    @State private var isRefreshing = false
-    @State private var searchText = ""
-    @State private var showSearch = false
-    @State private var diagnosticsMessage: String?
-
-    private var filteredPlaylists: [Playlist] {
-        let all = receiver.availablePlaylists
-        guard !searchText.isEmpty else { return all }
-        let q = searchText.lowercased()
-        return all.filter { playlist in
-            playlist.title.lowercased().contains(q) ||
-            playlist.tracks.contains { $0.title.lowercased().contains(q) || $0.artist.lowercased().contains(q) }
-        }
-    }
-
-    /// Tracks matching search query (shown when searching)
-    private var matchingTracks: [(Track, Playlist)] {
-        guard !searchText.isEmpty else { return [] }
-        let q = searchText.lowercased()
-        var results: [(Track, Playlist)] = []
-        for playlist in receiver.availablePlaylists {
-            for track in playlist.tracks where track.title.lowercased().contains(q) || track.artist.lowercased().contains(q) {
-                if !results.contains(where: { $0.0.videoId == track.videoId }) {
-                    results.append((track, playlist))
-                }
-            }
-        }
-        return Array(results.prefix(20))
-    }
+    @Environment(\.openNowPlaying) private var openNowPlaying
 
     /// Recently played smart playlist
     private var recentlyPlayedPlaylist: Playlist? {
@@ -51,342 +41,168 @@ struct PlaylistListView: View {
     private var artists: [ArtistGroup] { receiver.artists }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
+        List {
+            Section {
+                if let track = player.currentTrack {
+                    NowPlayingCard(track: track)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
 
-                    ScrollView {
-                        LazyVStack(spacing: 6) {
-                            // Current track: progress, play/pause, tap for Now Playing
-                            if let track = player.currentTrack {
-                                NowPlayingCard(track: track)
-                            }
+                Button(action: openSearch) {
+                    Label("Search Music", systemImage: "magnifyingglass")
+                        .font(.footnote.weight(.semibold))
+                }
 
-                            Button(action: selectSearch) {
-                                Label("Search Music", systemImage: "magnifyingglass")
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .font(.footnote.weight(.semibold))
-                            .buttonStyle(.bordered)
-
-                            if searchText.isEmpty, let recent = recentlyPlayedPlaylist {
-                                SectionLabel(title: "Recently Played")
-                                ForEach(recent.tracks.prefix(3)) { track in
-                                    Button {
-                                        if let index = recent.tracks.firstIndex(where: { $0.videoId == track.videoId }) {
-                                            player.load(playlist: recent, startAt: index)
-                                        }
-                                    } label: {
-                                        SearchTrackRow(track: track, playlistTitle: "On Watch")
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                NavigationLink(destination: TrackListView(playlist: recent)) {
-                                    SmartPlaylistRow(title: "All Recents", icon: "clock.arrow.circlepath", count: recent.tracks.count)
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            if searchText.isEmpty {
-                                if !receiver.onlinePlaylists.isEmpty {
-                                    SectionLabel(title: "YouTube Music")
-                                    ForEach(receiver.onlinePlaylists) { playlist in
-                                        NavigationLink(destination: OnlinePlaylistScreen(playlist: playlist)) {
-                                            OnlinePlaylistRow(playlist: playlist)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                if receiver.availablePlaylists.isEmpty && receiver.onlinePlaylists.isEmpty {
-                                    Text("Search for music or sync from your iPhone.")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-
-                            // Search bar
-                            if !receiver.availablePlaylists.isEmpty {
-                            Button {
-                                withAnimation { showSearch.toggle() }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "magnifyingglass")
-                                        .font(.system(size: 10, weight: .medium))
-                                        Text("Search Library")
-                                        .font(.system(size: 11, weight: .medium))
-                                    Spacer()
-                                }
-                                .foregroundStyle(Color(white: 0.4))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(Color(white: 0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-
-                            if showSearch {
-                                TextField("Songs, artists…", text: $searchText)
-                                    .font(.system(size: 12))
-                                    .textFieldStyle(.plain)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Color(white: 0.1))
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-
-                            }
-
-                            // Search results: matching artists, then tracks
-                            if !searchText.isEmpty {
-                                let q = searchText.lowercased()
-                                let artistHits = artists.filter { $0.name.lowercased().contains(q) }.prefix(5)
-                                if !artistHits.isEmpty {
-                                    SectionLabel(title: "Artists")
-                                    ForEach(artistHits) { artist in
-                                        NavigationLink(destination: TrackListView(playlist: Playlist(
-                                            id: "__artist__\(artist.id)", title: artist.name, thumbnailURL: nil, tracks: artist.tracks
-                                        ))) {
-                                            SmartPlaylistRow(title: artist.name, icon: "person.fill", count: artist.tracks.count)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-
-                                let tracks = matchingTracks
-                                if !tracks.isEmpty {
-                                    SectionLabel(title: "Tracks")
-                                    ForEach(tracks, id: \.0.videoId) { (track, playlist) in
-                                        Button {
-                                            if let idx = playlist.tracks.firstIndex(where: { $0.videoId == track.videoId }) {
-                                                player.load(playlist: playlist, startAt: idx)
-                                            }
-                                        } label: {
-                                            SearchTrackRow(track: track, playlistTitle: playlist.title)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-
-                                let playlists = filteredPlaylists
-                                if !playlists.isEmpty {
-                                    SectionLabel(title: "Playlists")
-                                }
-                            }
-
-                            // Shuffle All — play every downloaded track in random order
-                            if searchText.isEmpty && !receiver.availablePlaylists.isEmpty {
-                                Button {
-                                    player.playAllShuffled()
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "shuffle")
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(.white)
-                                        Text("Shuffle All")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                        Spacer()
-                                        Image(systemName: "play.fill")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(.white.opacity(0.85))
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 11)
-                                    .background(
-                                        LinearGradient(
-                                            colors: [Color.ytRed, Color.ytRed.opacity(0.65)],
-                                            startPoint: .leading, endPoint: .trailing
-                                        )
-                                    )
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            // Browse by artist across every synced playlist
-                            if searchText.isEmpty {
-                                let all = artists
-                                if !all.isEmpty {
-                                    NavigationLink(destination: ArtistListView()) {
-                                        SmartPlaylistRow(title: "Artists", icon: "person.2.fill", count: all.count, unit: "artists")
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-
-                            // Playlists
-                            ForEach(searchText.isEmpty ? receiver.availablePlaylists : filteredPlaylists) { playlist in
-                                NavigationLink(destination: TrackListView(playlist: playlist)) {
-                                    WatchPlaylistRow(playlist: playlist)
-                                }
-                                .buttonStyle(.plain)
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        receiver.deletePlaylist(playlist)
-                                    } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                }
-                            }
-
-                            // Navigation links
-                            HStack(spacing: 8) {
-                                NavigationLink(destination: StorageManagementView()) {
-                                    StorageIndicator(usedMB: receiver.cachedUsedMB)
-                                }
-                                .buttonStyle(.plain)
-
-                                if player.sleepTimerRemaining != nil {
-                                    NavigationLink(destination: SleepTimerView()) {
-                                        SleepTimerBadge()
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.top, 8)
-
-                            // Sleep timer + Settings row
-                            if player.sleepTimerRemaining == nil {
-                                NavigationLink(destination: SleepTimerView()) {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "moon.zzz")
-                                            .font(.system(size: 9, weight: .medium))
-                                            .foregroundStyle(Color(white: 0.3))
-                                        Text("Sleep Timer")
-                                            .font(.system(size: 10, weight: .medium))
-                                            .foregroundStyle(Color(white: 0.3))
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .padding(.top, 2)
-                            }
-
-                            // Auto-play similar toggle — keep music going when a playlist ends
-                            Toggle(isOn: $player.autoPlaySimilar) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "infinity")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(Color.ytRed)
-                                    Text("Auto-Play Similar")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(Color(white: 0.7))
-                                }
-                            }
-                            .tint(Color.ytRed)
-                            .padding(.horizontal, 8)
-                            .padding(.top, 6)
-
-                            // Output — headphones (Bluetooth) or the Watch's own speaker
-                            Toggle(isOn: Binding(
-                                get: { player.outputMode == .speaker },
-                                set: { player.setOutputMode($0 ? .speaker : .headphones) }
-                            )) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "speaker.wave.2.fill")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(Color.ytRed)
-                                    Text("Play on Watch Speaker")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(Color(white: 0.7))
-                                }
-                            }
-                            .tint(Color.ytRed)
-                            .padding(.horizontal, 8)
-
-                            // Diagnostics, on the main screen rather than buried behind the
-                            // storage bar: it's needed exactly when something has gone wrong,
-                            // which is the worst time to go hunting for it.
-                            Button {
-                                WatchDiagnostics.shared.sendToPhone(reason: "manual")
-                                diagnosticsMessage = WatchDiagnostics.shared.lastExportSummary
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "square.and.arrow.up")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(Color(white: 0.5))
-                                    Text("Send Diagnostics")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(Color(white: 0.5))
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(Color(white: 0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.top, 8)
-
-                            if let diagnosticsMessage {
-                                Text(diagnosticsMessage)
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(Color(white: 0.45))
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.top, 2)
-                            }
-
-                            // Build number in plain sight — the first question after any
-                            // report is which build is actually installed.
-                            Text("v\(AppVersion.display)")
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(Color(white: 0.28))
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 6)
-                                .padding(.bottom, 2)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+                if player.sleepTimerRemaining != nil {
+                    NavigationLink(destination: SleepTimerView()) {
+                        SleepTimerBadge()
                     }
+                }
             }
-            .navigationTitle("Library")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if isRefreshing {
-                        ProgressView()
-                            .tint(Color.ytRed)
-                            .scaleEffect(0.6)
-                    } else {
+
+            if let recent = recentlyPlayedPlaylist {
+                Section("Recently Played") {
+                    ForEach(recent.tracks.prefix(3)) { track in
                         Button {
-                            isRefreshing = true
-                            receiver.rescanFiles(force: true)
-                            Task {
-                                try? await Task.sleep(nanoseconds: 600_000_000)
-                                withAnimation { isRefreshing = false }
+                            if let index = recent.tracks.firstIndex(where: { $0.videoId == track.videoId }) {
+                                player.load(playlist: recent, startAt: index)
+                                openNowPlaying()
                             }
                         } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Color(white: 0.5))
+                            SearchTrackRow(track: track, playlistTitle: "On Watch")
+                        }
+                    }
+                    NavigationLink(destination: TrackListView(playlist: recent)) {
+                        SmartPlaylistRow(title: "All Recents", icon: "clock.arrow.circlepath", count: recent.tracks.count)
+                    }
+                }
+            }
+
+            if !receiver.onlinePlaylists.isEmpty {
+                Section("YouTube Music") {
+                    ForEach(receiver.onlinePlaylists) { playlist in
+                        NavigationLink(destination: OnlinePlaylistScreen(playlist: playlist)) {
+                            OnlinePlaylistRow(playlist: playlist)
                         }
                     }
                 }
             }
-            .onAppear {
-                // The launch marker stays set until the first view exists, so a crash in
-                // the launch path is attributed to "launching" rather than to whatever
-                // background work happened to run last.
-                WatchBreadcrumb.settled()
-                receiver.rescanFiles()
-            }
-            // Sync progress overlay
-            .overlay(alignment: .bottomTrailing) {
-                if receiver.receivingCount > 0 {
-                    SyncProgressBadge()
-                        .padding(8)
+
+            if !receiver.availablePlaylists.isEmpty {
+                Section("Downloaded") {
+                    Button {
+                        player.playAllShuffled()
+                        openNowPlaying()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                            Text("Shuffle All")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                    }
+                    .listRowBackground(
+                        LinearGradient(
+                            colors: [Color.ytRed, Color.ytRed.opacity(0.65)],
+                            startPoint: .leading, endPoint: .trailing
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    )
+
+                    if !artists.isEmpty {
+                        NavigationLink(destination: ArtistListView()) {
+                            SmartPlaylistRow(title: "Artists", icon: "person.2.fill", count: artists.count, unit: "artists")
+                        }
+                    }
+
+                    ForEach(receiver.availablePlaylists) { playlist in
+                        NavigationLink(destination: TrackListView(playlist: playlist)) {
+                            WatchPlaylistRow(playlist: playlist)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                receiver.deletePlaylist(playlist)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            } else if receiver.onlinePlaylists.isEmpty {
+                Section {
+                    Text("Search for music or sync from your iPhone.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
                 }
             }
-            // Track change toast overlay
-            .overlay(alignment: .top) {
-                if let toast = player.trackChangeToast {
-                    TrackChangeToast(track: toast)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+
+            Section {
+                NavigationLink(destination: StorageManagementView()) {
+                    HStack {
+                        Label("Storage", systemImage: "internaldrive")
+                            .font(.footnote)
+                        Spacer()
+                        Text(String(format: "%.0f MB", receiver.cachedUsedMB))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Button(action: openSettings) {
+                    Label("Settings", systemImage: "gearshape")
+                        .font(.footnote)
                 }
             }
-            .animation(.easeOut(duration: 0.3), value: player.trackChangeToast?.videoId)
         }
+        .navigationTitle("Library")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: openSettings) {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("Settings")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if player.currentTrack != nil {
+                    NowPlayingToolbarButton()
+                } else {
+                    Button(action: openSearch) {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("Search")
+                }
+            }
+        }
+        .onAppear {
+            // The launch marker stays set until the first view exists, so a crash in
+            // the launch path is attributed to "launching" rather than to whatever
+            // background work happened to run last.
+            WatchBreadcrumb.settled()
+            receiver.rescanFiles()
+        }
+        // Sync progress overlay
+        .overlay(alignment: .bottomTrailing) {
+            if receiver.receivingCount > 0 {
+                SyncProgressBadge()
+                    .padding(8)
+            }
+        }
+        // Track change toast overlay
+        .overlay(alignment: .top) {
+            if let toast = player.trackChangeToast {
+                TrackChangeToast(track: toast)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.3), value: player.trackChangeToast?.videoId)
     }
 }
 
@@ -449,7 +265,7 @@ private struct NowPlayingCard: View {
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(.white)
                         .offset(x: player.isPlaying ? 0 : 1)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 34, height: 34)
                         .background(Color.ytRed, in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -556,24 +372,23 @@ private struct SleepTimerBadge: View {
     @ObservedObject private var player = WatchPlayer.shared
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             Image(systemName: "moon.zzz.fill")
-                .font(.system(size: 8, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.purple)
+            Text("Sleep Timer")
+                .font(.footnote)
+            Spacer()
             if player.isSleepTimerEndOfTrack {
                 Text("End of track")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Color(white: 0.5))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             } else if let remaining = player.sleepTimerRemaining {
                 Text(formatTimer(remaining))
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.5))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(Color.purple.opacity(0.1))
-        .clipShape(Capsule())
     }
 
     private func formatTimer(_ seconds: TimeInterval) -> String {
@@ -609,20 +424,16 @@ private struct SearchTrackRow: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(track.title)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Text("\(track.artist) · \(playlistTitle)")
-                    .font(.system(size: 9))
-                    .foregroundStyle(Color(white: 0.35))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color(white: 0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -638,10 +449,7 @@ private struct OnlinePlaylistRow: View {
                 Text("\(playlist.trackCount) tracks").font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
         }
-        .padding(6)
-        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -675,6 +483,11 @@ private struct OnlinePlaylistScreen: View {
         }
         .navigationTitle(playlist.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NowPlayingToolbarButton()
+            }
+        }
     }
 }
 
@@ -700,24 +513,6 @@ private struct OnlineLibraryArtwork: View {
     }
 }
 
-// MARK: - Section Label
-
-private struct SectionLabel: View {
-    let title: String
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color(white: 0.4))
-                .textCase(.uppercase)
-            Spacer()
-        }
-        .padding(.top, 6)
-        .padding(.horizontal, 4)
-    }
-}
-
 // MARK: - Smart Playlist Row
 
 private struct SmartPlaylistRow: View {
@@ -733,50 +528,25 @@ private struct SmartPlaylistRow: View {
                     LinearGradient(colors: [Color.ytRed.opacity(0.3), Color.purple.opacity(0.2)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
                 )
-                .frame(width: 36, height: 36)
+                .frame(width: 32, height: 32)
                 .overlay(
                     Image(systemName: icon)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
                 )
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Text("\(count) \(unit)")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color(white: 0.38))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
-            Spacer()
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Color(white: 0.2))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color(white: 0.09))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-}
-
-// MARK: - Storage Indicator
-
-private struct StorageIndicator: View {
-    let usedMB: Double
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "internaldrive")
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(Color(white: 0.3))
-            Text(String(format: "%.0f MB", usedMB))
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(Color(white: 0.3))
+            Spacer(minLength: 0)
         }
     }
 }
@@ -801,38 +571,30 @@ private struct WatchPlaylistRow: View {
                 Image(uiImage: img)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color(white: 0.15))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
                     .overlay(
                         Image(systemName: "music.note.list")
                             .font(.system(size: 12, weight: .light))
-                            .foregroundStyle(Color(white: 0.3))
+                            .foregroundStyle(Color(white: 0.4))
                     )
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(playlist.title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(2)
                 Text("\(playlist.tracks.count) tracks")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color(white: 0.38))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
-            Spacer()
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Color(white: 0.2))
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color(white: 0.09))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
