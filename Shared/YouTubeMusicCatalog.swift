@@ -321,8 +321,15 @@ struct YouTubeMusicCatalog {
                 return (browse?["browseId"] as? String)?.hasPrefix("UC") == true
             }
             let artists = artistRuns.compactMap { $0["text"] as? String }.joined(separator: ", ")
-            let candidateDetails = details.dropFirst(
-                details.first.map { trackTypeLabels.contains($0.lowercased()) } == true ? 1 : 0
+            let nonAlbumDetails = text(detail.filter {
+                let id = (($0["navigationEndpoint"] as? Object)?["browseEndpoint"] as? Object)?["browseId"] as? String
+                return id.map { !$0.hasPrefix("MPRE") && !$0.hasPrefix("OLAK") } ?? true
+            })
+                .components(separatedBy: " • ")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let candidateDetails = nonAlbumDetails.dropFirst(
+                nonAlbumDetails.first.map { trackTypeLabels.contains($0.lowercased()) } == true ? 1 : 0
             )
             let artist = artists.nonEmpty
                 ?? candidateDetails.first { !isNonArtistToken($0) }
