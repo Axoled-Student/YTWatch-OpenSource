@@ -220,11 +220,13 @@ actor DirectStreamResolver {
         let result = await task.value
         inFlight.removeValue(forKey: videoId)
         if let result {
-            let expiry = Self.expiryDate(for: result, now: Date())
-            cache[videoId] = CachedEntry(url: result, expiresAt: expiry)
-            if cache.count > 64 {
-                let cutoff = Date()
-                cache = cache.filter { $0.value.expiresAt > cutoff }
+            let now = Date()
+            let expiry = Self.expiryDate(for: result, now: now)
+            if expiry > now {
+                cache[videoId] = CachedEntry(url: result, expiresAt: expiry)
+                if cache.count > 64 {
+                    cache = cache.filter { $0.value.expiresAt > now }
+                }
             }
         }
         return result
@@ -347,7 +349,7 @@ actor DirectStreamResolver {
            let raw = items.first(where: { $0.name == "expire" })?.value,
            let epoch = TimeInterval(raw) {
             let safe = Date(timeIntervalSince1970: epoch - 300)
-            if safe > now { return min(safe, now.addingTimeInterval(defaultTTL)) }
+            return min(safe, now.addingTimeInterval(defaultTTL))
         }
         return now.addingTimeInterval(defaultTTL)
     }

@@ -98,5 +98,11 @@ final class StreamingTests: XCTestCase {
         XCTAssertTrue(DirectStreamResolver.isGoogleVideoHost(URL(string: "https://rr3---sn-a5mlrn7z.googlevideo.com/videoplayback")!))
         XCTAssertFalse(DirectStreamResolver.isGoogleVideoHost(MusicResolver.defaultURL))
         XCTAssertEqual(DirectStreamResolver.extractVisitorData(from: #"foo "VISITOR_DATA":"Cgs12345" bar"#), "Cgs12345")
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let soonExpiring = URL(string: "https://rr1.googlevideo.com/videoplayback?expire=1700000120")!
+        XCTAssertLessThanOrEqual(DirectStreamResolver.expiryDate(for: soonExpiring, now: now), now)
+        let longLived = URL(string: "https://rr1.googlevideo.com/videoplayback?expire=1700021600")!
+        XCTAssertEqual(DirectStreamResolver.expiryDate(for: longLived, now: now), now.addingTimeInterval(2 * 60 * 60))
     }
 }
