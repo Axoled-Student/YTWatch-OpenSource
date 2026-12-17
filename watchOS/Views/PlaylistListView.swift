@@ -56,7 +56,7 @@ struct PlaylistListView: View {
                 }
 
                 if player.sleepTimerRemaining != nil {
-                    NavigationLink(destination: SleepTimerView()) {
+                    NavigationLink(value: WatchRoute.sleepTimer) {
                         SleepTimerBadge()
                     }
                 }
@@ -74,7 +74,7 @@ struct PlaylistListView: View {
                             SearchTrackRow(track: track, playlistTitle: "On Watch")
                         }
                     }
-                    NavigationLink(destination: TrackListView(playlist: recent)) {
+                    NavigationLink(value: WatchRoute.playlist(recent)) {
                         SmartPlaylistRow(title: "All Recents", icon: "clock.arrow.circlepath", count: recent.tracks.count)
                     }
                 }
@@ -83,7 +83,7 @@ struct PlaylistListView: View {
             if !receiver.onlinePlaylists.isEmpty {
                 Section("YouTube Music") {
                     ForEach(receiver.onlinePlaylists) { playlist in
-                        NavigationLink(destination: OnlinePlaylistScreen(playlist: playlist)) {
+                        NavigationLink(value: WatchRoute.onlinePlaylist(playlist)) {
                             OnlinePlaylistRow(playlist: playlist)
                         }
                     }
@@ -118,13 +118,13 @@ struct PlaylistListView: View {
                     )
 
                     if !artists.isEmpty {
-                        NavigationLink(destination: ArtistListView()) {
+                        NavigationLink(value: WatchRoute.artists) {
                             SmartPlaylistRow(title: "Artists", icon: "person.2.fill", count: artists.count, unit: "artists")
                         }
                     }
 
                     ForEach(receiver.availablePlaylists) { playlist in
-                        NavigationLink(destination: TrackListView(playlist: playlist)) {
+                        NavigationLink(value: WatchRoute.playlist(playlist)) {
                             WatchPlaylistRow(playlist: playlist)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -146,7 +146,7 @@ struct PlaylistListView: View {
             }
 
             Section {
-                NavigationLink(destination: StorageManagementView()) {
+                NavigationLink(value: WatchRoute.storage) {
                     HStack {
                         Label("Storage", systemImage: "internaldrive")
                             .font(.footnote)
@@ -472,7 +472,7 @@ private struct OnlinePlaylistRow: View {
     }
 }
 
-private struct OnlinePlaylistScreen: View {
+struct OnlinePlaylistScreen: View {
     let playlist: Playlist
     @ObservedObject private var player = WatchPlayer.shared
     @Environment(\.openNowPlaying) private var openNowPlaying

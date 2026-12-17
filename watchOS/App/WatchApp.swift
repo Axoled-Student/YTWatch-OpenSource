@@ -4,6 +4,11 @@ enum WatchRoute: Hashable {
     case nowPlaying
     case search
     case settings
+    case playlist(Playlist)
+    case onlinePlaylist(Playlist)
+    case artists
+    case storage
+    case sleepTimer
 }
 
 @main
@@ -64,6 +69,16 @@ struct YTWatchWatchApp: App {
                         WatchSearchView()
                     case .settings:
                         WatchStreamingSettings()
+                    case .playlist(let playlist):
+                        TrackListView(playlist: playlist)
+                    case .onlinePlaylist(let playlist):
+                        OnlinePlaylistScreen(playlist: playlist)
+                    case .artists:
+                        ArtistListView()
+                    case .storage:
+                        StorageManagementView()
+                    case .sleepTimer:
+                        SleepTimerView()
                     }
                 }
             }

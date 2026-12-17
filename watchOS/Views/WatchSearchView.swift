@@ -79,7 +79,7 @@ struct WatchSearchView: View {
                             .buttonStyle(.plain)
                         }
                         ForEach(offlinePlaylists) { playlist in
-                            NavigationLink(destination: TrackListView(playlist: playlist)) {
+                            NavigationLink(value: WatchRoute.playlist(playlist)) {
                                 HStack(spacing: 8) {
                                     Image(systemName: "music.note.list")
                                         .font(.caption)
@@ -328,11 +328,11 @@ struct WatchStreamingSettings: View {
                     .tint(Color.ytRed)
 
                 NavigationLink("Streaming quality") { WatchQualityPicker() }
-                NavigationLink("Sleep Timer") { SleepTimerView() }
+                NavigationLink("Sleep Timer", value: WatchRoute.sleepTimer)
             }
 
             Section("Library") {
-                NavigationLink(destination: StorageManagementView()) {
+                NavigationLink(value: WatchRoute.storage) {
                     HStack {
                         Text("Storage")
                         Spacer()

@@ -54,7 +54,7 @@ struct ArtistListView: View {
 
             Section {
                 ForEach(shown) { artist in
-                    NavigationLink(destination: TrackListView(playlist: Playlist(
+                    NavigationLink(value: WatchRoute.playlist(Playlist(
                         id: "__artist__\(artist.id)", title: artist.name, thumbnailURL: nil, tracks: artist.tracks
                     ))) {
                         WatchArtistRow(artist: artist)
