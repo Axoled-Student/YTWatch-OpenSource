@@ -19,17 +19,33 @@ struct WatchSearchView: View {
     private var localTracks: [(Track, Playlist)] {
         guard !query.isEmpty else { return [] }
         let q = query.lowercased()
-        var matches: [(Track, Playlist)] = []
+        var matches: [(rank: Int, track: Track, playlist: Playlist)] = []
         var seen = Set<String>()
         for playlist in receiver.availablePlaylists {
-            for track in playlist.tracks where track.title.lowercased().contains(q) || track.artist.lowercased().contains(q) {
+            for track in playlist.tracks {
+                let title = track.title.lowercased()
+                let artist = track.artist.lowercased()
+                let rank: Int
+                if title == q {
+                    rank = 0
+                } else if title.hasPrefix(q) {
+                    rank = 1
+                } else if title.contains(q) {
+                    rank = 2
+                } else if artist.contains(q) {
+                    rank = 3
+                } else {
+                    continue
+                }
                 if seen.insert(track.videoId).inserted {
-                    matches.append((track, playlist))
-                    if matches.count >= 15 { return matches }
+                    matches.append((rank, track, playlist))
                 }
             }
         }
         return matches
+            .sorted { $0.rank < $1.rank }
+            .prefix(15)
+            .map { ($0.track, $0.playlist) }
     }
 
     private var localPlaylists: [Playlist] {
