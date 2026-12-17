@@ -46,7 +46,7 @@ private struct NowPlayingMainPage: View {
     @State private var volumeFocusTrigger = 0
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 3) {
             VStack(spacing: 1) {
                 ScrollingTrackTitle(title: player.currentTrack?.title ?? "Nothing playing")
                     .id(player.currentTrack?.id)
@@ -126,13 +126,14 @@ private struct NowPlayingMainPage: View {
                 Text(error)
                     .font(.system(size: 10))
                     .foregroundStyle(.orange)
-                    .lineLimit(2)
+                    .lineLimit(1)
                     .multilineTextAlignment(.center)
             }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background {
             ArtworkBackdrop(videoId: player.currentTrack?.videoId)
                 .id(player.artworkRevision)
@@ -584,7 +585,7 @@ private struct PlaybackProgress: View {
                 )
                 .animation(.easeOut(duration: 0.12), value: isScrubbing)
             }
-            .frame(height: 24)
+            .frame(height: 20)
             HStack {
                 Text(clock(time))
                 Spacer()
