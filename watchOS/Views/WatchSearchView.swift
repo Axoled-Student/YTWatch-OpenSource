@@ -3,6 +3,7 @@ import SwiftUI
 struct WatchSearchView: View {
     @ObservedObject private var settings = ResolverSettings.shared
     @ObservedObject private var player = WatchPlayer.shared
+    @ObservedObject private var receiver = WatchFileReceiver.shared
     @State private var text = ""
     @State private var results: [YouTubeMusicCatalog.Result] = []
     @State private var filter: YouTubeMusicCatalog.Filter = .all
@@ -14,6 +15,28 @@ struct WatchSearchView: View {
     @Environment(\.openNowPlaying) private var openNowPlaying
 
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var localTracks: [(Track, Playlist)] {
+        guard !query.isEmpty else { return [] }
+        let q = query.lowercased()
+        var matches: [(Track, Playlist)] = []
+        var seen = Set<String>()
+        for playlist in receiver.availablePlaylists {
+            for track in playlist.tracks where track.title.lowercased().contains(q) || track.artist.lowercased().contains(q) {
+                if seen.insert(track.videoId).inserted {
+                    matches.append((track, playlist))
+                    if matches.count >= 15 { return matches }
+                }
+            }
+        }
+        return matches
+    }
+
+    private var localPlaylists: [Playlist] {
+        guard !query.isEmpty else { return [] }
+        let q = query.lowercased()
+        return receiver.availablePlaylists.filter { $0.title.lowercased().contains(q) }
+    }
 
     var body: some View {
         ScrollView {
@@ -37,6 +60,48 @@ struct WatchSearchView: View {
                     }
                 }
                 if !query.isEmpty {
+                    let offlineTracks = localTracks
+                    let offlinePlaylists = localPlaylists
+                    if !offlineTracks.isEmpty || !offlinePlaylists.isEmpty {
+                        Text("On Watch")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 2)
+                        ForEach(offlineTracks, id: \.0.videoId) { track, playlist in
+                            Button {
+                                if let idx = playlist.tracks.firstIndex(where: { $0.videoId == track.videoId }) {
+                                    player.load(playlist: playlist, startAt: idx)
+                                    openNowPlaying()
+                                }
+                            } label: {
+                                localTrackRow(track: track, playlistTitle: playlist.title)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        ForEach(offlinePlaylists) { playlist in
+                            NavigationLink(destination: TrackListView(playlist: playlist)) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "music.note.list")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.ytRed)
+                                        .frame(width: 28, height: 28)
+                                        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(playlist.title).font(.subheadline).lineLimit(1)
+                                        Text("\(playlist.tracks.count) tracks · Offline")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(7)
+                                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
                     filterChips
                 }
                 if loading {
@@ -44,14 +109,14 @@ struct WatchSearchView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, 8)
                 } else if failed {
-                    Button("Search failed. Retry") { retry += 1 }
+                    Button("Online search failed. Retry") { retry += 1 }
                 } else if !query.isEmpty {
                     if usingFallback {
                         Text("Resolver songs only").font(.caption2).foregroundStyle(.secondary)
                     } else if personalized {
                         Text("Personalized via iPhone").font(.caption2).foregroundStyle(.secondary)
                     }
-                    if results.isEmpty {
+                    if results.isEmpty && localTracks.isEmpty && localPlaylists.isEmpty {
                         Text("No results").foregroundStyle(.secondary)
                     }
                     ForEach(results) { result in
@@ -136,6 +201,38 @@ struct WatchSearchView: View {
                 }
             }
         }
+    }
+
+    private func localTrackRow(track: Track, playlistTitle: String) -> some View {
+        HStack(spacing: 8) {
+            if let img = WatchThumbnailCache.shared.image(for: track.videoId) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 30, height: 30)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            } else {
+                Image(systemName: "music.note")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 30)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title).font(.subheadline).lineLimit(2)
+                Text("\(track.artist) · \(playlistTitle)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Available offline")
+        }
+        .padding(7)
+        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(Rectangle())
     }
 
     private func resultCard(_ result: YouTubeMusicCatalog.Result) -> some View {
