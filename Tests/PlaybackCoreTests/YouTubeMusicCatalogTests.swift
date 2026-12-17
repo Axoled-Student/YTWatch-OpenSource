@@ -165,16 +165,22 @@ final class YouTubeMusicCatalogTests: XCTestCase {
               {"musicResponsiveListItemRenderer":{"flexColumns":[
                 {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"やっぱり雨は降るんだね","navigationEndpoint":{"watchEndpoint":{"videoId":"YvBhUmyk3I0","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}]}}},
                 {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"歌曲 • 4:05"}]}}}
+              ]}},
+              {"musicResponsiveListItemRenderer":{"flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Collab Track","navigationEndpoint":{"watchEndpoint":{"videoId":"ioVULIy60X4","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"歌曲 • Guest Artist • 3:21"}]}}}
               ]}}
             ]
           }}
         ]}}}
         """#
         let results = try YouTubeMusicCatalog.parseSearch(Data(fixture.utf8))
-        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results.count, 3)
         XCTAssertEqual(results[0].subtitle, "Artist • 47.9萬位每月觀眾")
         XCTAssertEqual(results[1].track?.artist, "Tsuyu")
         XCTAssertEqual(results[1].subtitle, "Song • Tsuyu • 4:05")
+        XCTAssertEqual(results[2].track?.artist, "Guest Artist")
+        XCTAssertEqual(results[2].subtitle, "Song • Guest Artist • 3:21")
     }
 
     func testParseSearchSuggestionsIgnoresEntityMetadataAndDeduplicates() {

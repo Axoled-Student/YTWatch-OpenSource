@@ -316,8 +316,8 @@ struct YouTubeMusicCatalog {
             }
             let artists = artistRuns.compactMap { $0["text"] as? String }.joined(separator: ", ")
             let artist = artists.nonEmpty
-                ?? fallbackArtist?.nonEmpty
                 ?? details.first { !isNonArtistToken($0) }
+                ?? fallbackArtist?.nonEmpty
                 ?? ""
             let artistId = ((artistRuns.first?["navigationEndpoint"] as? Object)?["browseEndpoint"] as? Object)?["browseId"] as? String
             let albumRun = (detail + flex.dropFirst(2).flatMap { $0 }).first {
