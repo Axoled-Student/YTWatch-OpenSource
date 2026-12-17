@@ -244,6 +244,14 @@ struct YouTubeMusicCatalog {
         "video", "影片", "视频", "動画", "vídeo", "vidéo", "동영상",
     ]
 
+    private static let trackTypeLabels: Set<String> = [
+        "song", "video",
+        "歌曲", "影片", "视频",
+        "曲", "動画",
+        "노래", "동영상",
+        "canción", "chanson", "titel", "vídeo", "vidéo",
+    ]
+
     private static let typeLabels: Set<String> = [
         "song", "video", "album", "single", "ep", "artist", "episode", "podcast", "playlist", "profile",
         "歌曲", "影片", "视频", "專輯", "专辑", "單曲", "单曲", "藝人", "艺人", "歌手", "單集", "单集", "播放清單", "個人資料",
@@ -265,10 +273,8 @@ struct YouTubeMusicCatalog {
     private static func isNonArtistToken(_ token: String) -> Bool {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = trimmed.lowercased()
-        if lowered.isEmpty || typeLabels.contains(lowered) || duration(trimmed) > 0 { return true }
-        if metricMarkers.contains(where: { lowered.contains($0) }) { return true }
-        let year = lowered.hasSuffix("年") ? String(lowered.dropLast()) : lowered
-        if year.count == 4, Int(year) != nil { return true }
+        if lowered.isEmpty || duration(trimmed) > 0 { return true }
+        if trimmed.contains(where: \.isNumber), metricMarkers.contains(where: { lowered.contains($0) }) { return true }
         return false
     }
 
@@ -315,8 +321,11 @@ struct YouTubeMusicCatalog {
                 return (browse?["browseId"] as? String)?.hasPrefix("UC") == true
             }
             let artists = artistRuns.compactMap { $0["text"] as? String }.joined(separator: ", ")
+            let candidateDetails = details.dropFirst(
+                details.first.map { trackTypeLabels.contains($0.lowercased()) } == true ? 1 : 0
+            )
             let artist = artists.nonEmpty
-                ?? details.first { !isNonArtistToken($0) }
+                ?? candidateDetails.first { !isNonArtistToken($0) }
                 ?? fallbackArtist?.nonEmpty
                 ?? ""
             let artistId = ((artistRuns.first?["navigationEndpoint"] as? Object)?["browseEndpoint"] as? Object)?["browseId"] as? String

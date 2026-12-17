@@ -183,6 +183,27 @@ final class YouTubeMusicCatalogTests: XCTestCase {
         XCTAssertEqual(results[2].subtitle, "Song • Guest Artist • 3:21")
     }
 
+    func testPlainTextArtistNamesMatchingTypeOrMetricWordsArePreserved() throws {
+        let fixture = #"""
+        {"contents":{"sectionListRenderer":{"contents":[
+          {"itemSectionRenderer":{"contents":[
+            {"musicResponsiveListItemRenderer":{"flexColumns":[
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Track One","navigationEndpoint":{"watchEndpoint":{"videoId":"aaa11111111","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}]}}},
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song • Single • 3:10"}]}}}
+            ]}},
+            {"musicResponsiveListItemRenderer":{"flexColumns":[
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Track Two","navigationEndpoint":{"watchEndpoint":{"videoId":"bbb22222222","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_OMV"}}}}}]}}},
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"The Views • 12K views • 2:55"}]}}}
+            ]}}
+          ]}}
+        ]}}}
+        """#
+        let results = try YouTubeMusicCatalog.parseSearch(Data(fixture.utf8))
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results[0].track?.artist, "Single")
+        XCTAssertEqual(results[1].track?.artist, "The Views")
+    }
+
     func testParseSearchSuggestionsIgnoresEntityMetadataAndDeduplicates() {
         let fixture = #"""
         {"contents":[{"searchSuggestionsSectionRenderer":{"contents":[
