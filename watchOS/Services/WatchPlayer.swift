@@ -1114,6 +1114,10 @@ final class WatchPlayer: ObservableObject {
     private func attemptStreamFallback(track: Track, resolver: MusicResolver, generation: Int, reason: String) {
         guard playbackGeneration == generation, !fallbackStreamAttempted else { return }
         fallbackStreamAttempted = true
+        // Advance playbackGeneration so any second failure callback already queued for the
+        // failed primary AVPlayerItem (e.g. both .failed KVO and FailedToPlayToEndTime) is ignored.
+        playbackGeneration += 1
+        let fallbackGen = playbackGeneration
         let wasDirect = currentStreamIsDirect
         WatchDiagnostics.shared.log("stream fallback (\(wasDirect ? "direct->resolver" : "resolver->direct")) for \"\(track.title.prefix(30))\": \(reason)")
         removeItemObservers()
@@ -1133,10 +1137,10 @@ final class WatchPlayer: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let self, self.playbackGeneration == generation else { return }
+                guard let self, self.playbackGeneration == fallbackGen else { return }
                 self.sourceTask = nil
                 guard let fallbackURL else {
-                    self.finishedGeneration = generation
+                    self.finishedGeneration = fallbackGen
                     self.error = "Couldn’t stream this track. Check your connection."
                     self.handleUnplayable(track: track, reason: reason)
                     return
@@ -1144,7 +1148,7 @@ final class WatchPlayer: ObservableObject {
                 self.currentStreamURL = fallbackURL
                 self.currentStreamIsDirect = nextIsDirect
                 self.streamCacheRequested = false
-                self.activateSessionAndPlay(url: fallbackURL, generation: generation)
+                self.activateSessionAndPlay(url: fallbackURL, generation: fallbackGen)
             }
         }
     }
