@@ -223,13 +223,18 @@ final class WatchFileReceiver: NSObject, ObservableObject {
         Task {
             defer { streamCache.finish(id) }
             do {
-                let request = URLRequest(url: url, timeoutInterval: 120)
+                var request = URLRequest(url: url, timeoutInterval: 120)
+                if DirectStreamResolver.isGoogleVideoHost(url) {
+                    // googlevideo throttles plain GETs to ~32 KB/s; Range: bytes=0- downloads at full speed.
+                    request.setValue("bytes=0-", forHTTPHeaderField: "Range")
+                }
                 let (file, response) = try await URLSession.shared.download(for: request)
                 defer { try? fm.removeItem(at: file) }
                 let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 guard let http = response as? HTTPURLResponse,
                       StreamCacheBookkeeping.accepts(status: http.statusCode, mime: http.mimeType,
-                                                    bytes: bytes, expectedBytes: http.expectedContentLength),
+                                                    bytes: bytes, expectedBytes: http.expectedContentLength,
+                                                    contentRange: http.value(forHTTPHeaderField: "Content-Range")),
                       !isAvailable(id) else { return }
                 let destination = Self.audioDirectory.appendingPathComponent("\(id).m4a")
                 try Self.installFile(from: file, at: destination)

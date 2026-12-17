@@ -22,7 +22,7 @@ final class WidgetPublisher {
 
     private var pending: Task<Void, Never>?
     private var lastPublished: NowPlayingSnapshot?
-    private var loggedUnavailable = false
+    private var loggedContainer = false
 
     /// How many upcoming tracks to hand the widget, so it can show them on schedule.
     private static let upNextCount = 10
@@ -32,7 +32,7 @@ final class WidgetPublisher {
         guard pending == nil else { return }
         pending = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.pending = nil
             self.publish()
         }
@@ -46,38 +46,52 @@ final class WidgetPublisher {
     }
 
     private func publish() {
-        guard SharedContainer.isAvailable else {
-            if !loggedUnavailable {
-                loggedUnavailable = true
-                WatchDiagnostics.shared.log("widget: no App Group container — widget can't show playback")
+        guard let groupID = SharedContainer.groupIdentifier else {
+            if !loggedContainer {
+                loggedContainer = true
+                let tried = SharedContainer.candidateGroupIdentifiers().joined(separator: ", ")
+                WatchDiagnostics.shared.log("widget: no App Group container (tried: \(tried.isEmpty ? "none" : tried)) — widget can't show playback")
             }
             return
         }
+        if !loggedContainer {
+            loggedContainer = true
+            WatchDiagnostics.shared.log("widget: using App Group \(groupID)")
+        }
+
         let snapshot = WatchPlayer.shared.widgetSnapshot(upNextCount: Self.upNextCount)
-        if let last = lastPublished, last.isEquivalent(to: snapshot) { return }
 
         var ids: [String] = []
         if let current = snapshot.current { ids.append(current.videoId) }
         ids.append(contentsOf: snapshot.upNext.map(\.videoId))
-        exportArtwork(for: ids)
+        let exportedNewArtwork = exportArtwork(for: ids)
 
-        SharedContainer.write(snapshot)
+        if !exportedNewArtwork, let last = lastPublished, last.isEquivalent(to: snapshot) { return }
+
+        guard SharedContainer.write(snapshot) else {
+            WatchDiagnostics.shared.log("widget: failed to write snapshot to \(groupID)")
+            return
+        }
         lastPublished = snapshot
-        WidgetCenter.shared.reloadAllTimelines()
+        WidgetCenter.shared.reloadTimelines(ofKind: NowPlayingSnapshot.widgetKind)
     }
 
     /// Small copies of the thumbnails, in the shared container the widget can read.
-    private func exportArtwork(for videoIds: [String]) {
-        guard let dir = SharedContainer.artworkDirectory else { return }
+    /// Returns true if any new artwork file was written (so the widget reloads to show it).
+    private func exportArtwork(for videoIds: [String]) -> Bool {
+        guard let dir = SharedContainer.artworkDirectory else { return false }
         let fm = FileManager.default
         let wanted = Set(videoIds)
+        var wroteAny = false
 
         for id in videoIds {
             let dest = dir.appendingPathComponent("\(id).jpg")
             if fm.fileExists(atPath: dest.path) { continue }
             guard let source = WatchFileReceiver.shared.thumbnailURL(for: id),
                   let data = Self.smallJPEG(from: source) else { continue }
-            try? data.write(to: dest, options: .atomic)
+            if (try? data.write(to: dest, options: .atomic)) != nil {
+                wroteAny = true
+            }
         }
 
         // Keep the folder small: drop artwork for tracks no longer current or upcoming.
@@ -86,6 +100,7 @@ final class WidgetPublisher {
                 try? fm.removeItem(at: dir.appendingPathComponent(name))
             }
         }
+        return wroteAny
     }
 
     private static func smallJPEG(from url: URL) -> Data? {

@@ -183,7 +183,14 @@ final class YTMusicClient: NSObject, ObservableObject {
     }
 
     func search(query: String, filter: YouTubeMusicCatalog.Filter) async throws -> [YouTubeMusicCatalog.Result] {
-        try await YouTubeMusicCatalog().search(query, filter: filter)
+        if isAuthenticated {
+            let body = YouTubeMusicCatalog.searchBody(query, filter: filter)
+            if let data = try? await ytmRequest(endpoint: "search", body: body),
+               let parsed = try? YouTubeMusicCatalog.parseSearch(data) {
+                return parsed
+            }
+        }
+        return try await YouTubeMusicCatalog().search(query, filter: filter)
     }
 
     func personalizedSearch(_ request: WatchSearchProxy.Request) async throws -> [YouTubeMusicCatalog.Result]? {
@@ -259,26 +266,11 @@ final class YTMusicClient: NSObject, ObservableObject {
     // MARK: - Search Suggestions
 
     func fetchSearchSuggestions(query: String) async throws -> [String] {
-        let data = try await ytmRequest(endpoint: "music/get_search_suggestions", body: ["input": query])
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
-
-        var suggestions: [String] = []
-        var stack: [Any] = [json]
-        while let obj = stack.popLast() {
-            if let dict = obj as? [String: Any] {
-                if let runs = dict["runs"] as? [[String: Any]] {
-                    let text = runs.compactMap { $0["text"] as? String }.joined()
-                    if !text.isEmpty && !suggestions.contains(text) { suggestions.append(text) }
-                }
-                if let query = dict["query"] as? String, !query.isEmpty, !suggestions.contains(query) {
-                    suggestions.append(query)
-                }
-                stack.append(contentsOf: dict.values)
-            } else if let arr = obj as? [Any] {
-                stack.append(contentsOf: arr)
-            }
+        if isAuthenticated,
+           let data = try? await ytmRequest(endpoint: "music/get_search_suggestions", body: ["input": query]) {
+            return YouTubeMusicCatalog.parseSearchSuggestions(data)
         }
-        return Array(suggestions.prefix(8))
+        return try await YouTubeMusicCatalog().searchSuggestions(query)
     }
 
     // MARK: - Explore
@@ -676,7 +668,7 @@ final class YTMusicClient: NSObject, ObservableObject {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("*/*", forHTTPHeaderField: "Accept")
-        request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        request.setValue(YouTubeMusicCatalog.acceptLanguageHeader(), forHTTPHeaderField: "Accept-Language")
         request.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
         request.setValue("https://music.youtube.com/", forHTTPHeaderField: "Referer")
         request.setValue(
@@ -960,19 +952,17 @@ final class YTMusicClient: NSObject, ObservableObject {
         let (data, resp) = try await Self.anonSession.data(for: req)
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let ps = json?["playabilityStatus"] as? [String: Any]
-        guard ps?["status"] as? String == "OK", let sd = json?["streamingData"] as? [String: Any] else {
+        guard ps?["status"] as? String == "OK", json?["streamingData"] is [String: Any] else {
             let why = ps?["reason"] as? String ?? ps?["status"] as? String ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)"
             print("[YTM][VISIONOS] not playable: \(why) (visitor id: \(!anonVisitorData.isEmpty))")
             throw YTMError.parseError("VISIONOS: \(why)")
         }
-        // AAC only: the Watch can't play webm/opus.
-        let best = (sd["adaptiveFormats"] as? [[String: Any]] ?? [])
-            .filter { ($0["mimeType"] as? String ?? "").hasPrefix("audio/mp4") && $0["url"] is String }
-            .max { ($0["bitrate"] as? Int ?? 0) < ($1["bitrate"] as? Int ?? 0) }
-        guard let urlStr = best?["url"] as? String, let url = makeURL(urlStr) else {
+        // AAC only: the Watch can't play webm/opus. Prefer the default/original audio track
+        // on multi-language (auto-dubbed) videos.
+        guard let url = DirectStreamResolver.pickBestAudioURL(from: data) else {
             throw YTMError.parseError("VISIONOS: no AAC url")
         }
-        print("[YTM][VISIONOS] ✓ itag=\(best?["itag"] ?? "?")")
+        print("[YTM][VISIONOS] ✓ resolved AAC stream")
         return url
     }
 

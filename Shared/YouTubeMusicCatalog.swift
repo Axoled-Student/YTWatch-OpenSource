@@ -63,6 +63,10 @@ struct YouTubeMusicCatalog {
         try await Self.parseSearch(request("search", Self.searchBody(query, filter: filter)))
     }
 
+    func searchSuggestions(_ query: String) async throws -> [String] {
+        Self.parseSearchSuggestions(try await request("music/get_search_suggestions", ["input": query]))
+    }
+
     static func searchBody(_ query: String, filter: Filter) -> [String: String] {
         var body = ["query": query]
         body["params"] = filter.params
@@ -74,6 +78,8 @@ struct YouTubeMusicCatalog {
         return try Self.parseRadio(await request("next", body))
     }
 
+    static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
     private func request(_ endpoint: String, _ body: [String: String]) async throws -> Data {
         var request = URLRequest(url: URL(string: "https://music.youtube.com/youtubei/v1/\(endpoint)?prettyPrint=false")!,
                                  timeoutInterval: 10)
@@ -81,6 +87,9 @@ struct YouTubeMusicCatalog {
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://music.youtube.com/", forHTTPHeaderField: "Referer")
+        request.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.acceptLanguageHeader(), forHTTPHeaderField: "Accept-Language")
         var payload: [String: Any] = body
         payload["context"] = Self.context()
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
@@ -89,11 +98,7 @@ struct YouTubeMusicCatalog {
         return data
     }
 
-    static func context(visitorData: String = "", locale: Locale = .current) -> [String: Any] {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyyMMdd"
+    static func localeComponents(for locale: Locale = .current) -> (language: String, region: String) {
         let region: String
         let language: String?
         if #available(macOS 13, iOS 16, watchOS 9, *) {
@@ -105,10 +110,29 @@ struct YouTubeMusicCatalog {
         }
         let interfaceLanguage = language == "zh" ? (region == "CN" ? "zh-CN" : "zh-TW")
             : (language ?? (region == "TW" ? "zh-TW" : "en"))
+        return (interfaceLanguage, region)
+    }
+
+    static func acceptLanguageHeader(for locale: Locale = .current) -> String {
+        let language = localeComponents(for: locale).language
+        if language == "en" { return "en-US,en;q=0.9" }
+        let base = language.split(separator: "-").first.map(String.init)
+        if let base, base != language {
+            return "\(language),\(base);q=0.9,en;q=0.8"
+        }
+        return "\(language),en;q=0.8"
+    }
+
+    static func context(visitorData: String = "", locale: Locale = .current) -> [String: Any] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd"
+        let (interfaceLanguage, region) = localeComponents(for: locale)
         var client = [
             "clientName": "WEB_REMIX", "clientVersion": "1.\(formatter.string(from: Date())).01.00",
             "hl": interfaceLanguage, "gl": region,
-            "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36,gzip(gfe)"
+            "userAgent": "\(desktopUserAgent),gzip(gfe)"
         ]
         if !visitorData.isEmpty { client["visitorData"] = visitorData }
         return ["client": client, "user": ["lockedSafetyMode": false],
@@ -121,20 +145,60 @@ struct YouTubeMusicCatalog {
         let root = try json(data)
         let contents = root["contents"] as? Object
         let tabs = (contents?["tabbedSearchResultsRenderer"] as? Object)?["tabs"] as? [Object]
-        let sectionList = tabs?.compactMap { ($0["tabRenderer"] as? Object)?["content"] as? Object }.first ?? contents
+        let selectedContent = tabs?.first { ($0["tabRenderer"] as? Object)?["selected"] as? Bool == true }
+            .flatMap { ($0["tabRenderer"] as? Object)?["content"] as? Object }
+        let sectionList = selectedContent
+            ?? tabs?.compactMap { ($0["tabRenderer"] as? Object)?["content"] as? Object }.first
+            ?? contents
         guard let sections = (sectionList?["sectionListRenderer"] as? Object)?["contents"] as? [Object] else {
             throw URLError(.cannotParseResponse)
         }
-        var seen = Set<String>()
-        return sections.flatMap { section -> [Result] in
+        var primary: [Result] = []
+        var deferred: [Result] = []
+        for section in sections {
             if let card = section["musicCardShelfRenderer"] as? Object {
-                let top = searchRow(card, top: true).map { [$0] } ?? []
-                return top + (card["contents"] as? [Object] ?? []).compactMap(responsiveRow)
+                let top = searchRow(card, top: true)
+                if let top { primary.append(top) }
+                let fallbackArtist = (top?.track == nil && top?.id.hasPrefix("UC") == true) ? top?.title : nil
+                var seenMessage = false
+                for item in card["contents"] as? [Object] ?? [] {
+                    if item["messageRenderer"] != nil {
+                        seenMessage = true
+                        continue
+                    }
+                    guard let row = item["musicResponsiveListItemRenderer"] as? Object,
+                          let parsed = searchRow(row, top: false, fallbackArtist: seenMessage ? nil : fallbackArtist) else { continue }
+                    if seenMessage { deferred.append(parsed) } else { primary.append(parsed) }
+                }
+            } else {
+                let shelf = section["musicShelfRenderer"] as? Object
+                let item = section["itemSectionRenderer"] as? Object
+                for entry in (shelf ?? item)?["contents"] as? [Object] ?? [] {
+                    if let parsed = responsiveRow(entry) { primary.append(parsed) }
+                }
             }
-            let shelf = section["musicShelfRenderer"] as? Object
-            let item = section["itemSectionRenderer"] as? Object
-            return ((shelf ?? item)?["contents"] as? [Object] ?? []).compactMap(responsiveRow)
-        }.filter { seen.insert($0.id).inserted }
+        }
+        var seen = Set<String>()
+        return (primary + deferred).filter { seen.insert($0.id).inserted }
+    }
+
+    static func parseSearchSuggestions(_ data: Data) -> [String] {
+        guard let root = try? json(data),
+              let sections = root["contents"] as? [Object] else { return [] }
+        var suggestions: [String] = []
+        var seen = Set<String>()
+        for section in sections {
+            guard let items = (section["searchSuggestionsSectionRenderer"] as? Object)?["contents"] as? [Object] else { continue }
+            for item in items {
+                guard let renderer = (item["searchSuggestionRenderer"] ?? item["historySuggestionRenderer"]) as? Object else { continue }
+                let query = ((renderer["navigationEndpoint"] as? Object)?["searchEndpoint"] as? Object)?["query"] as? String
+                let raw = (query?.nonEmpty ?? text(runs(renderer["suggestion"]))).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty, seen.insert(raw.lowercased()).inserted else { continue }
+                suggestions.append(raw)
+                if suggestions.count == 8 { return suggestions }
+            }
+        }
+        return suggestions
     }
 
     static func parseRadio(_ data: Data) throws -> RadioPage {
@@ -170,7 +234,51 @@ struct YouTubeMusicCatalog {
         (item["musicResponsiveListItemRenderer"] as? Object).flatMap { searchRow($0, top: false) }
     }
 
-    private static func searchRow(_ row: Object, top: Bool) -> Result? {
+    private static let excludedPageTypes: Set<String> = [
+        "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE",
+        "MUSIC_PAGE_TYPE_USER_CHANNEL",
+        "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE",
+    ]
+
+    private static let videoLabels: Set<String> = [
+        "video", "影片", "视频", "動画", "vídeo", "vidéo", "동영상",
+    ]
+
+    private static let trackTypeLabels: Set<String> = [
+        "song", "video",
+        "歌曲", "影片", "视频",
+        "曲", "動画",
+        "노래", "동영상",
+        "canción", "chanson", "titel", "vídeo", "vidéo",
+    ]
+
+    private static let typeLabels: Set<String> = [
+        "song", "video", "album", "single", "ep", "artist", "episode", "podcast", "playlist", "profile",
+        "歌曲", "影片", "视频", "專輯", "专辑", "單曲", "单曲", "藝人", "艺人", "歌手", "單集", "单集", "播放清單", "個人資料",
+        "曲", "動画", "アルバム", "シングル", "アーティスト", "エピソード",
+        "노래", "동영상", "앨범", "싱글", "아티스트", "에피소드",
+        "canción", "chanson", "titel", "vídeo", "vidéo",
+    ]
+
+    private static let metricMarkers: [String] = [
+        "views", "plays", "subscribers", "monthly audience",
+        "觀看次數", "播放次數", "次觀看", "次播放", "位訂閱者", "位每月觀眾",
+        "回視聴", "回再生", "万回", "萬次", "조회수", "재생",
+    ]
+
+    private static func isTypeLabel(_ token: String) -> Bool {
+        typeLabels.contains(token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    private static func isNonArtistToken(_ token: String) -> Bool {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        if lowered.isEmpty || duration(trimmed) > 0 { return true }
+        if trimmed.contains(where: \.isNumber), metricMarkers.contains(where: { lowered.contains($0) }) { return true }
+        return false
+    }
+
+    private static func searchRow(_ row: Object, top: Bool, fallbackArtist: String? = nil) -> Result? {
         let flex = (row["flexColumns"] as? [Object] ?? []).map {
             runs(($0["musicResponsiveListItemFlexColumnRenderer"] as? Object)?["text"])
         }
@@ -180,6 +288,10 @@ struct YouTubeMusicCatalog {
         let endpoint = (titleRuns.first?["navigationEndpoint"] ?? row["onTap"] ?? row["navigationEndpoint"]) as? Object
         let browse = endpoint?["browseEndpoint"] as? Object
         let browseId = browse?["browseId"] as? String
+        let pageType = ((browse?["browseEndpointContextSupportedConfigs"] as? Object)?["browseEndpointContextMusicConfig"] as? Object)?["pageType"] as? String
+        if let pageType, excludedPageTypes.contains(pageType) { return nil }
+        if let browseId, browseId.hasPrefix("MPED") || browseId.hasPrefix("MPSP") { return nil }
+
         let overlayContainer = (row[top ? "thumbnailOverlay" : "overlay"] as? Object)
         let overlay = overlayContainer?["musicItemThumbnailOverlayRenderer"] as? Object
         let button = (overlay?["content"] as? Object)?["musicPlayButtonRenderer"] as? Object
@@ -188,14 +300,20 @@ struct YouTubeMusicCatalog {
         let overlayPlaylistId = (playEndpoint?["watchPlaylistEndpoint"] as? Object)?["playlistId"] as? String
         let directWatch = endpoint?["watchEndpoint"] as? Object
         let watch = directWatch ?? overlayWatch
+        let config = (watch?["watchEndpointMusicSupportedConfigs"] as? Object)?["watchEndpointMusicConfig"] as? Object
+        let type = config?["musicVideoType"] as? String
+        if type == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" { return nil }
+
         let directVideoId = (directWatch?["videoId"] ?? (row["playlistItemData"] as? Object)?["videoId"]) as? String
         let videoId = directVideoId ?? (browseId == nil ? overlayWatch?["videoId"] as? String : nil)
         let thumbnail = artwork(row)
-        let details = text(detail).components(separatedBy: " • ")
+        let details = text(detail)
+            .components(separatedBy: " • ")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         if let videoId {
-            let config = (watch?["watchEndpointMusicSupportedConfigs"] as? Object)?["watchEndpointMusicConfig"] as? Object
-            let type = config?["musicVideoType"] as? String
-            let kind = (type == "MUSIC_VIDEO_TYPE_OMV" || type == "MUSIC_VIDEO_TYPE_UGC" || details.first == "Video") ? "Video" : "Song"
+            let firstIsVideo = details.first.map { videoLabels.contains($0.lowercased()) } ?? false
+            let kind = (type == "MUSIC_VIDEO_TYPE_OMV" || type == "MUSIC_VIDEO_TYPE_UGC" || firstIsVideo) ? "Video" : "Song"
             let fixed = (row["fixedColumns"] as? [Object])?.first?["musicResponsiveListItemFixedColumnRenderer"] as? Object
             let length = details.reversed().map(duration).first { $0 > 0 } ?? duration(text(runs(fixed?["text"])))
             let artistRuns = detail.filter {
@@ -203,7 +321,20 @@ struct YouTubeMusicCatalog {
                 return (browse?["browseId"] as? String)?.hasPrefix("UC") == true
             }
             let artists = artistRuns.compactMap { $0["text"] as? String }.joined(separator: ", ")
-            let artist = artists.nonEmpty ?? details.first { !["Song", "Video"].contains($0) && duration($0) == 0 } ?? ""
+            let nonAlbumDetails = text(detail.filter {
+                let id = (($0["navigationEndpoint"] as? Object)?["browseEndpoint"] as? Object)?["browseId"] as? String
+                return id.map { !$0.hasPrefix("MPRE") && !$0.hasPrefix("OLAK") } ?? true
+            })
+                .components(separatedBy: " • ")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let candidateDetails = nonAlbumDetails.dropFirst(
+                nonAlbumDetails.first.map { trackTypeLabels.contains($0.lowercased()) } == true ? 1 : 0
+            )
+            let artist = artists.nonEmpty
+                ?? candidateDetails.first { !isNonArtistToken($0) }
+                ?? fallbackArtist?.nonEmpty
+                ?? ""
             let artistId = ((artistRuns.first?["navigationEndpoint"] as? Object)?["browseEndpoint"] as? Object)?["browseId"] as? String
             let albumRun = (detail + flex.dropFirst(2).flatMap { $0 }).first {
                 let endpoint = (($0["navigationEndpoint"] as? Object)?["browseEndpoint"] as? Object)
@@ -221,8 +352,8 @@ struct YouTubeMusicCatalog {
         if browseId.hasPrefix("UC") { kind = "Artist" }
         else if browseId.hasPrefix("MPRE") || browseId.hasPrefix("OLAK") { kind = "Album" }
         else { return nil }
-        let description = details.first == kind ? details.joined(separator: " • ")
-            : ([kind] + details.filter { !$0.isEmpty }).joined(separator: " • ")
+        let cleaned = Array(details.dropFirst(details.first.map(isTypeLabel) == true ? 1 : 0))
+        let description = ([kind] + cleaned).joined(separator: " • ")
         return Result(id: browseId, title: title, subtitle: description, thumbnailURL: thumbnail, track: nil, top: top)
     }
 
