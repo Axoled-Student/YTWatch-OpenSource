@@ -24,6 +24,7 @@ struct PlaylistListView: View {
     @ObservedObject private var receiver = WatchFileReceiver.shared
     @ObservedObject private var player = WatchPlayer.shared
     @Environment(\.openNowPlaying) private var openNowPlaying
+    @State private var playlistToDelete: Playlist?
 
     /// Recently played smart playlist
     private var recentlyPlayedPlaylist: Playlist? {
@@ -126,9 +127,9 @@ struct PlaylistListView: View {
                         NavigationLink(destination: TrackListView(playlist: playlist)) {
                             WatchPlaylistRow(playlist: playlist)
                         }
-                        .swipeActions(edge: .trailing) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
-                                receiver.deletePlaylist(playlist)
+                                playlistToDelete = playlist
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }
@@ -203,6 +204,24 @@ struct PlaylistListView: View {
             }
         }
         .animation(.easeOut(duration: 0.3), value: player.trackChangeToast?.videoId)
+        .alert(
+            "Delete Playlist?",
+            isPresented: Binding(
+                get: { playlistToDelete != nil },
+                set: { if !$0 { playlistToDelete = nil } }
+            ),
+            presenting: playlistToDelete
+        ) { playlist in
+            Button("Delete", role: .destructive) {
+                receiver.deletePlaylist(playlist)
+                playlistToDelete = nil
+            }
+            Button("Cancel", role: .cancel) {
+                playlistToDelete = nil
+            }
+        } message: { playlist in
+            Text("Remove \"\(playlist.title)\" from your Watch?")
+        }
     }
 }
 
