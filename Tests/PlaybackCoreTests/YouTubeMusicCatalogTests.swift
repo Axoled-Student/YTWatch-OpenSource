@@ -114,6 +114,123 @@ final class YouTubeMusicCatalogTests: XCTestCase {
         XCTAssertEqual(track?.albumId, "MPREb_example")
     }
 
+    func testSearchExcludesPodcastEpisodesAndUserProfilesAndDefersMoreFromYouTube() throws {
+        let fixture = #"""
+        {"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"sectionListRenderer":{"contents":[
+          {"musicCardShelfRenderer":{
+            "title":{"runs":[{"text":"くらべられっ子 - Compared Child","navigationEndpoint":{"watchEndpoint":{"videoId":"olWvy0PiLfA","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_OMV"}}}}}]},
+            "subtitle":{"runs":[{"text":"影片"},{"text":" • "},{"text":"Tsuyu","navigationEndpoint":{"browseEndpoint":{"browseId":"UCZkClY03Vnv-X9qMnEHzxHQ"}}},{"text":" • "},{"text":"觀看次數：6191萬次"},{"text":" • "},{"text":"3:37"}]},
+            "contents":[
+              {"messageRenderer":{"text":{"runs":[{"text":"更多 YouTube 內容"}]}}},
+              {"musicResponsiveListItemRenderer":{"flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Compared Child Cover","navigationEndpoint":{"watchEndpoint":{"videoId":"g5BLyRWYPZY","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_OMV"}}}}}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"JubyPhonic • 觀看次數：79萬次 • 3:48"}]}}}
+              ]}}
+            ]
+          }},
+          {"itemSectionRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"flexColumns":[
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"くらべられっ子","navigationEndpoint":{"watchEndpoint":{"videoId":"YvBhUmyk3I0","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"歌曲 • "},{"text":"TUYU","navigationEndpoint":{"browseEndpoint":{"browseId":"UCZkClY03Vnv-X9qMnEHzxHQ"}}}]}}}
+          ]}}]}},
+          {"itemSectionRenderer":{"contents":[{"musicResponsiveListItemRenderer":{
+            "flexColumns":[
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"How Color Blind People See the World","navigationEndpoint":{"browseEndpoint":{"browseId":"MPEDGCQE1U2EQ_4","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE"}}}}}]}}},
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"單集 • 2017年9月18日 • BODY FACTS"}]}}}
+            ],
+            "playlistItemData":{"videoId":"GCQE1U2EQ_4"}
+          }}]}},
+          {"itemSectionRenderer":{"contents":[{"musicResponsiveListItemRenderer":{
+            "flexColumns":[
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Random User"}]}}},
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"個人資料 • @randomuser"}]}}}
+            ],
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"UCJwzApAzV0rAM34oo7_VHOQ","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_USER_CHANNEL"}}}}
+          }}]}}
+        ]}}}}]}}}
+        """#
+        let results = try YouTubeMusicCatalog.parseSearch(Data(fixture.utf8))
+        XCTAssertEqual(results.map(\.id), ["olWvy0PiLfA", "YvBhUmyk3I0", "g5BLyRWYPZY"])
+        XCTAssertEqual(results[0].subtitle, "Video • Tsuyu • 3:37")
+        XCTAssertEqual(results[1].subtitle, "Song • TUYU")
+        XCTAssertEqual(results[2].subtitle, "Video • JubyPhonic • 3:48")
+    }
+
+    func testArtistCardSubSongsInheritArtistNameAndAvoidLocalizedLabels() throws {
+        let fixture = #"""
+        {"contents":{"sectionListRenderer":{"contents":[
+          {"musicCardShelfRenderer":{
+            "title":{"runs":[{"text":"Tsuyu","navigationEndpoint":{"browseEndpoint":{"browseId":"UCZkClY03Vnv-X9qMnEHzxHQ","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}]},
+            "subtitle":{"runs":[{"text":"藝人 • 47.9萬位每月觀眾"}]},
+            "contents":[
+              {"musicResponsiveListItemRenderer":{"flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"やっぱり雨は降るんだね","navigationEndpoint":{"watchEndpoint":{"videoId":"YvBhUmyk3I0","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"歌曲 • 4:05"}]}}}
+              ]}},
+              {"musicResponsiveListItemRenderer":{"flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Collab Track","navigationEndpoint":{"watchEndpoint":{"videoId":"ioVULIy60X4","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"歌曲 • Guest Artist • 3:21"}]}}}
+              ]}},
+              {"musicResponsiveListItemRenderer":{"flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Album Only Subsong","navigationEndpoint":{"watchEndpoint":{"videoId":"ccc33333333","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"歌曲 • "},{"text":"It's Raining After All","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_album123"}}},{"text":" • 3:50"}]}}}
+              ]}}
+            ]
+          }}
+        ]}}}
+        """#
+        let results = try YouTubeMusicCatalog.parseSearch(Data(fixture.utf8))
+        XCTAssertEqual(results.count, 4)
+        XCTAssertEqual(results[0].subtitle, "Artist • 47.9萬位每月觀眾")
+        XCTAssertEqual(results[1].track?.artist, "Tsuyu")
+        XCTAssertEqual(results[1].subtitle, "Song • Tsuyu • 4:05")
+        XCTAssertEqual(results[2].track?.artist, "Guest Artist")
+        XCTAssertEqual(results[2].subtitle, "Song • Guest Artist • 3:21")
+        XCTAssertEqual(results[3].track?.artist, "Tsuyu")
+        XCTAssertEqual(results[3].track?.album, "It's Raining After All")
+    }
+
+    func testPlainTextArtistNamesMatchingTypeOrMetricWordsArePreserved() throws {
+        let fixture = #"""
+        {"contents":{"sectionListRenderer":{"contents":[
+          {"itemSectionRenderer":{"contents":[
+            {"musicResponsiveListItemRenderer":{"flexColumns":[
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Track One","navigationEndpoint":{"watchEndpoint":{"videoId":"aaa11111111","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}]}}},
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song • Single • 3:10"}]}}}
+            ]}},
+            {"musicResponsiveListItemRenderer":{"flexColumns":[
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Track Two","navigationEndpoint":{"watchEndpoint":{"videoId":"bbb22222222","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_OMV"}}}}}]}}},
+              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"The Views • 12K views • 2:55"}]}}}
+            ]}}
+          ]}}
+        ]}}}
+        """#
+        let results = try YouTubeMusicCatalog.parseSearch(Data(fixture.utf8))
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results[0].track?.artist, "Single")
+        XCTAssertEqual(results[1].track?.artist, "The Views")
+    }
+
+    func testParseSearchSuggestionsIgnoresEntityMetadataAndDeduplicates() {
+        let fixture = #"""
+        {"contents":[{"searchSuggestionsSectionRenderer":{"contents":[
+          {"searchSuggestionRenderer":{"suggestion":{"runs":[{"text":"compared child"}]},"navigationEndpoint":{"searchEndpoint":{"query":"compared child"}}}},
+          {"searchSuggestionRenderer":{"suggestion":{"runs":[{"text":"Compared Child"}]},"navigationEndpoint":{"searchEndpoint":{"query":"Compared Child"}}}},
+          {"searchSuggestionRenderer":{"suggestion":{"runs":[{"text":"compared child tuyu"}]}}},
+          {"musicResponsiveListItemRenderer":{"flexColumns":[
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"歌曲 • Rachie • 播放次數：137萬"}]}}}
+          ]}}
+        ]}}]}
+        """#
+        XCTAssertEqual(YouTubeMusicCatalog.parseSearchSuggestions(Data(fixture.utf8)),
+                       ["compared child", "compared child tuyu"])
+    }
+
+    func testAcceptLanguageHeaderMatchesLocale() {
+        XCTAssertEqual(YouTubeMusicCatalog.acceptLanguageHeader(for: Locale(identifier: "zh-Hant-TW")), "zh-TW,zh;q=0.9,en;q=0.8")
+        XCTAssertEqual(YouTubeMusicCatalog.acceptLanguageHeader(for: Locale(identifier: "en-US")), "en-US,en;q=0.9")
+        XCTAssertEqual(YouTubeMusicCatalog.acceptLanguageHeader(for: Locale(identifier: "ja-JP")), "ja,en;q=0.8")
+    }
+
     func testRadioContinuationParsesOrderAndStopsTokenCycles() throws {
         let initial = #"""
         {"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[

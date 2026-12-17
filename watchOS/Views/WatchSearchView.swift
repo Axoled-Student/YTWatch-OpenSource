@@ -13,6 +13,8 @@ struct WatchSearchView: View {
     @State private var retry = 0
     @Environment(\.openNowPlaying) private var openNowPlaying
 
+    private static let watchFilters: [YouTubeMusicCatalog.Filter] = [.all, .songs, .videos]
+
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
@@ -85,8 +87,21 @@ struct WatchSearchView: View {
                         anonymous: { try await YouTubeMusicCatalog().search(requested, filter: requestedFilter) }
                     )
                     try Task.checkCancellation()
-                    found = result.results
-                    personalized = result.personalized
+                    let playable = result.results.filter { $0.track != nil }
+                    if playable.isEmpty && (requestedFilter == .all || requestedFilter == .songs) {
+                        let fallback = (try? await resolver.search(requested)) ?? []
+                        try Task.checkCancellation()
+                        if !fallback.isEmpty {
+                            usingFallback = true
+                            found = fallback.map(YouTubeMusicCatalog.Result.init(track:))
+                        } else {
+                            found = playable
+                            personalized = result.personalized
+                        }
+                    } else {
+                        found = playable
+                        personalized = result.personalized
+                    }
                 } catch {
                     try Task.checkCancellation()
                     let fallback = try await resolver.search(requested)
@@ -108,7 +123,7 @@ struct WatchSearchView: View {
     private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                ForEach(YouTubeMusicCatalog.Filter.allCases, id: \.self) { item in
+                ForEach(Self.watchFilters, id: \.self) { item in
                     Button { filter = item } label: {
                         Text(item.rawValue)
                             .font(.caption2.weight(.semibold))

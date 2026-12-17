@@ -183,7 +183,14 @@ final class YTMusicClient: NSObject, ObservableObject {
     }
 
     func search(query: String, filter: YouTubeMusicCatalog.Filter) async throws -> [YouTubeMusicCatalog.Result] {
-        try await YouTubeMusicCatalog().search(query, filter: filter)
+        if isAuthenticated {
+            let body = YouTubeMusicCatalog.searchBody(query, filter: filter)
+            if let data = try? await ytmRequest(endpoint: "search", body: body),
+               let parsed = try? YouTubeMusicCatalog.parseSearch(data) {
+                return parsed
+            }
+        }
+        return try await YouTubeMusicCatalog().search(query, filter: filter)
     }
 
     func personalizedSearch(_ request: WatchSearchProxy.Request) async throws -> [YouTubeMusicCatalog.Result]? {
@@ -259,26 +266,11 @@ final class YTMusicClient: NSObject, ObservableObject {
     // MARK: - Search Suggestions
 
     func fetchSearchSuggestions(query: String) async throws -> [String] {
-        let data = try await ytmRequest(endpoint: "music/get_search_suggestions", body: ["input": query])
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
-
-        var suggestions: [String] = []
-        var stack: [Any] = [json]
-        while let obj = stack.popLast() {
-            if let dict = obj as? [String: Any] {
-                if let runs = dict["runs"] as? [[String: Any]] {
-                    let text = runs.compactMap { $0["text"] as? String }.joined()
-                    if !text.isEmpty && !suggestions.contains(text) { suggestions.append(text) }
-                }
-                if let query = dict["query"] as? String, !query.isEmpty, !suggestions.contains(query) {
-                    suggestions.append(query)
-                }
-                stack.append(contentsOf: dict.values)
-            } else if let arr = obj as? [Any] {
-                stack.append(contentsOf: arr)
-            }
+        if isAuthenticated,
+           let data = try? await ytmRequest(endpoint: "music/get_search_suggestions", body: ["input": query]) {
+            return YouTubeMusicCatalog.parseSearchSuggestions(data)
         }
-        return Array(suggestions.prefix(8))
+        return try await YouTubeMusicCatalog().searchSuggestions(query)
     }
 
     // MARK: - Explore
@@ -676,7 +668,7 @@ final class YTMusicClient: NSObject, ObservableObject {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("*/*", forHTTPHeaderField: "Accept")
-        request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        request.setValue(YouTubeMusicCatalog.acceptLanguageHeader(), forHTTPHeaderField: "Accept-Language")
         request.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
         request.setValue("https://music.youtube.com/", forHTTPHeaderField: "Referer")
         request.setValue(
