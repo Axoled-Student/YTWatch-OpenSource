@@ -63,7 +63,46 @@ final class StreamingTests: XCTestCase {
         XCTAssertTrue(cache.begin("new", isCached: false))
         XCTAssertTrue(StreamCacheBookkeeping.accepts(status: 200, mime: "audio/mp4", bytes: 100_000, expectedBytes: 100_000))
         XCTAssertFalse(StreamCacheBookkeeping.accepts(status: 206, mime: "audio/mp4", bytes: 100_000, expectedBytes: 100_000))
+        XCTAssertTrue(StreamCacheBookkeeping.accepts(status: 206, mime: "audio/mp4", bytes: 100_000, expectedBytes: 100_000, contentRange: "bytes 0-99999/100000"))
+        XCTAssertFalse(StreamCacheBookkeeping.accepts(status: 206, mime: "audio/mp4", bytes: 50_000, expectedBytes: 50_000, contentRange: "bytes 0-49999/100000"))
+        XCTAssertFalse(StreamCacheBookkeeping.accepts(status: 206, mime: "audio/mp4", bytes: 100_000, expectedBytes: 100_000, contentRange: "bytes 1-99999/100000"))
         XCTAssertFalse(StreamCacheBookkeeping.accepts(status: 200, mime: "audio/mp4", bytes: 90_000, expectedBytes: 100_000))
         XCTAssertFalse(StreamCacheBookkeeping.accepts(status: 200, mime: "text/html", bytes: 100_000, expectedBytes: 100_000))
+    }
+
+    func testDirectStreamResolverPicksDefaultAudioTrackAndHandlesMultiAudio() {
+        let payload = Data(#"""
+        {
+          "playabilityStatus": { "status": "OK" },
+          "streamingData": {
+            "adaptiveFormats": [
+              { "itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160000, "url": "https://rr1.googlevideo.com/videoplayback?itag=251" },
+              { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 135000, "audioTrack": { "audioIsDefault": false, "id": "ar.3" }, "url": "https://rr1.googlevideo.com/videoplayback?itag=140&lang=ar" },
+              { "itag": 139, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "bitrate": 50000, "audioTrack": { "audioIsDefault": true, "id": "ja.4" }, "url": "https://rr1.googlevideo.com/videoplayback?itag=139&lang=ja" },
+              { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 130000, "audioTrack": { "audioIsDefault": true, "id": "ja.4" }, "url": "https://rr1.googlevideo.com/videoplayback?itag=140&lang=ja&fexp=1|2" }
+            ]
+          }
+        }
+        """#.utf8)
+        let picked = DirectStreamResolver.pickBestAudioURL(from: payload)
+        XCTAssertEqual(picked?.absoluteString, "https://rr1.googlevideo.com/videoplayback?itag=140&lang=ja&fexp=1%7C2")
+
+        let unplayable = Data(#"{"playabilityStatus":{"status":"ERROR"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","bitrate":130000,"url":"https://rr1.googlevideo.com/a"}]}}"#.utf8)
+        XCTAssertNil(DirectStreamResolver.pickBestAudioURL(from: unplayable))
+    }
+
+    func testDirectStreamPreferenceAndHelpers() {
+        XCTAssertTrue(DirectStreamResolver.preferDirectStream(formatID: "", baseURL: MusicResolver.defaultURL))
+        XCTAssertFalse(DirectStreamResolver.preferDirectStream(formatID: "141", baseURL: MusicResolver.defaultURL))
+        XCTAssertFalse(DirectStreamResolver.preferDirectStream(formatID: "", baseURL: URL(string: "https://custom.example")!))
+        XCTAssertTrue(DirectStreamResolver.isGoogleVideoHost(URL(string: "https://rr3---sn-a5mlrn7z.googlevideo.com/videoplayback")!))
+        XCTAssertFalse(DirectStreamResolver.isGoogleVideoHost(MusicResolver.defaultURL))
+        XCTAssertEqual(DirectStreamResolver.extractVisitorData(from: #"foo "VISITOR_DATA":"Cgs12345" bar"#), "Cgs12345")
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let soonExpiring = URL(string: "https://rr1.googlevideo.com/videoplayback?expire=1700000120")!
+        XCTAssertLessThanOrEqual(DirectStreamResolver.expiryDate(for: soonExpiring, now: now), now)
+        let longLived = URL(string: "https://rr1.googlevideo.com/videoplayback?expire=1700021600")!
+        XCTAssertEqual(DirectStreamResolver.expiryDate(for: longLived, now: now), now.addingTimeInterval(2 * 60 * 60))
     }
 }

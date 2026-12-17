@@ -135,8 +135,222 @@ struct StreamCacheBookkeeping: Sendable {
 
     mutating func finish(_ id: String) { pending.remove(id) }
 
-    static func accepts(status: Int, mime: String?, bytes: Int, expectedBytes: Int64) -> Bool {
-        status == 200 && mime == "audio/mp4" && AudioFileGate.isValid(sizeBytes: bytes)
-            && (expectedBytes < 0 || Int64(bytes) == expectedBytes)
+    static func accepts(status: Int, mime: String?, bytes: Int, expectedBytes: Int64, contentRange: String? = nil) -> Bool {
+        guard mime == "audio/mp4", AudioFileGate.isValid(sizeBytes: bytes) else { return false }
+        if status == 200 {
+            return expectedBytes < 0 || Int64(bytes) == expectedBytes
+        }
+        if status == 206, let contentRange {
+            return isCompleteContentRange(contentRange, bytes: bytes)
+                && (expectedBytes < 0 || Int64(bytes) == expectedBytes)
+        }
+        return false
+    }
+
+    /// Returns true only when `Content-Range` proves the entire file from byte 0
+    /// through `total - 1` was delivered (used for `Range: bytes=0-` downloads).
+    static func isCompleteContentRange(_ header: String, bytes: Int) -> Bool {
+        let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("bytes ") else { return false }
+        let spec = trimmed.dropFirst(6)
+        let parts = spec.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2, let total = Int(parts[1]), total == bytes, total > 0 else { return false }
+        let bounds = parts[0].split(separator: "-", maxSplits: 1)
+        guard bounds.count == 2, let start = Int(bounds[0]), let end = Int(bounds[1]) else { return false }
+        return start == 0 && end == total - 1
+    }
+}
+
+/// Resolves direct YouTube `audio/mp4` (AAC) stream URLs via the anonymous VISIONOS
+/// innertube client. Unlike `music.598787.xyz` (which enforces `premium-aac-only`
+/// >= 240 kbps and returns HTTP 502 on covers, YouTube Videos, and many Japanese
+/// songs), VISIONOS returns direct `googlevideo.com` AAC streams (`itag=140` / `139`)
+/// in ~150 ms with `moov`+`mdat` in the first 3 KB.
+actor DirectStreamResolver {
+    static let shared = DirectStreamResolver()
+
+    private static let userAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    private static let defaultTTL: TimeInterval = 2 * 60 * 60
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 20
+        return URLSession(configuration: config)
+    }()
+
+    private struct CachedEntry {
+        let url: URL
+        let expiresAt: Date
+    }
+
+    private var visitorData = ""
+    private var cache: [String: CachedEntry] = [:]
+    private var inFlight: [String: Task<URL?, Never>] = [:]
+
+    /// Prefer direct VISIONOS streaming when using the default resolver with no
+    /// explicit format override: it starts ~10x faster on cold tracks and plays
+    /// covers, videos, and Japanese songs that the default resolver rejects with 502.
+    nonisolated static func preferDirectStream(formatID: String, baseURL: URL) -> Bool {
+        formatID.isEmpty && baseURL == MusicResolver.defaultURL
+    }
+
+    nonisolated static func isGoogleVideoHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "googlevideo.com" || host.hasSuffix(".googlevideo.com")
+    }
+
+    func resolve(_ videoId: String) async -> URL? {
+        guard MusicResolver.validVideoID(videoId) else { return nil }
+        let now = Date()
+        if let cached = cache[videoId], cached.expiresAt > now {
+            return cached.url
+        }
+        cache.removeValue(forKey: videoId)
+        if let existing = inFlight[videoId] {
+            return await existing.value
+        }
+        let task = Task<URL?, Never> { [self] in
+            await self.fetchWithRetry(videoId: videoId)
+        }
+        inFlight[videoId] = task
+        let result = await task.value
+        inFlight.removeValue(forKey: videoId)
+        if let result {
+            let now = Date()
+            let expiry = Self.expiryDate(for: result, now: now)
+            if expiry > now {
+                cache[videoId] = CachedEntry(url: result, expiresAt: expiry)
+                if cache.count > 64 {
+                    cache = cache.filter { $0.value.expiresAt > now }
+                }
+            }
+        }
+        return result
+    }
+
+    func prefetch(_ videoId: String) {
+        guard MusicResolver.validVideoID(videoId) else { return }
+        if let cached = cache[videoId], cached.expiresAt > Date() { return }
+        if inFlight[videoId] != nil { return }
+        Task { _ = await self.resolve(videoId) }
+    }
+
+    func invalidate(_ videoId: String) {
+        cache.removeValue(forKey: videoId)
+    }
+
+    private func fetchWithRetry(videoId: String) async -> URL? {
+        if let url = await fetchOnce(videoId: videoId) {
+            return url
+        }
+        visitorData = ""
+        return await fetchOnce(videoId: videoId)
+    }
+
+    private func fetchOnce(videoId: String) async -> URL? {
+        if visitorData.isEmpty {
+            visitorData = await fetchVisitorData()
+        }
+        guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
+            return nil
+        }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("101", forHTTPHeaderField: "X-Youtube-Client-Name")
+        request.setValue("1.02", forHTTPHeaderField: "X-Youtube-Client-Version")
+        var client: [String: Any] = [
+            "clientName": "VISIONOS",
+            "clientVersion": "1.02",
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+            "userAgent": Self.userAgent,
+            "hl": "en",
+        ]
+        if !visitorData.isEmpty {
+            client["visitorData"] = visitorData
+            request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        }
+        let body: [String: Any] = [
+            "videoId": videoId,
+            "context": ["client": client],
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        ]
+        guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        request.httpBody = httpBody
+        guard let (data, response) = try? await Self.session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else {
+            return nil
+        }
+        return Self.pickBestAudioURL(from: data)
+    }
+
+    private func fetchVisitorData() async -> String {
+        guard let url = URL(string: "https://www.youtube.com/") else { return "" }
+        var page = URLRequest(url: url)
+        page.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        page.setValue("SOCS=CAI", forHTTPHeaderField: "Cookie")
+        guard let (data, _) = try? await Self.session.data(for: page),
+              let html = String(data: data, encoding: .utf8) else { return "" }
+        return Self.extractVisitorData(from: html) ?? ""
+    }
+
+    nonisolated static func extractVisitorData(from html: String) -> String? {
+        let marker = "\"VISITOR_DATA\":\""
+        guard let start = html.range(of: marker)?.upperBound,
+              let end = html[start...].firstIndex(of: "\"") else { return nil }
+        let value = String(html[start..<end])
+        return value.isEmpty ? nil : value
+    }
+
+    /// Selects the highest-bitrate `audio/mp4` stream from a YouTube `/player` response,
+    /// preferring the original/default audio track on multi-language (auto-dubbed) videos.
+    nonisolated static func pickBestAudioURL(from data: Data) -> URL? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let playability = json["playabilityStatus"] as? [String: Any],
+              playability["status"] as? String == "OK",
+              let streaming = json["streamingData"] as? [String: Any],
+              let adaptive = streaming["adaptiveFormats"] as? [[String: Any]] else {
+            return nil
+        }
+        let aacFormats = adaptive.filter {
+            ($0["mimeType"] as? String ?? "").hasPrefix("audio/mp4") && ($0["url"] as? String) != nil
+        }
+        guard !aacFormats.isEmpty else { return nil }
+        let primaryTracks = aacFormats.filter { format in
+            guard let track = format["audioTrack"] as? [String: Any] else { return true }
+            return (track["audioIsDefault"] as? Bool) == true
+        }
+        let pool = primaryTracks.isEmpty ? aacFormats : primaryTracks
+        let best = pool.max { ($0["bitrate"] as? Int ?? 0) < ($1["bitrate"] as? Int ?? 0) }
+        guard let rawURL = best?["url"] as? String else { return nil }
+        return makeURL(rawURL)
+    }
+
+    nonisolated static func makeURL(_ raw: String) -> URL? {
+        if let url = URL(string: raw) { return url }
+        let cleaned = raw
+            .replacingOccurrences(of: "|", with: "%7C")
+            .replacingOccurrences(of: " ", with: "%20")
+        return URL(string: cleaned)
+    }
+
+    nonisolated static func expiryDate(for url: URL, now: Date) -> Date {
+        if let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+           let raw = items.first(where: { $0.name == "expire" })?.value,
+           let epoch = TimeInterval(raw) {
+            let safe = Date(timeIntervalSince1970: epoch - 300)
+            return min(safe, now.addingTimeInterval(defaultTTL))
+        }
+        return now.addingTimeInterval(defaultTTL)
     }
 }

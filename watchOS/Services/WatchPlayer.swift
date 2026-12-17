@@ -147,6 +147,9 @@ final class WatchPlayer: ObservableObject {
     private var sourceTask: Task<Void, Never>?
     private var currentStreamURL: URL?
     private var streamStartedAt: Date?
+    private var streamWaitingSince: Date?
+    private var currentStreamIsDirect = false
+    private var fallbackStreamAttempted = false
     private var streamCacheRequested = false
 
     // Sleep timer
@@ -611,6 +614,14 @@ final class WatchPlayer: ObservableObject {
         currentPlaylist = playlist
         queueRevision += 1
         WidgetPublisher.shared.schedule()
+        prefetchNextOnlineTrack()
+    }
+
+    private func prefetchNextOnlineTrack() {
+        guard onlineResolver != nil, let next = upNextTracks.first,
+              WatchFileReceiver.shared.audioURL(for: next.videoId) == nil else { return }
+        let videoId = next.videoId
+        Task { await DirectStreamResolver.shared.prefetch(videoId) }
     }
 
     /// Shuffle every downloaded track across ALL albums/playlists and play them in
@@ -718,6 +729,8 @@ final class WatchPlayer: ObservableObject {
                 playbackGeneration += 1
                 isPlaying = true
                 activateSessionAndPlay(url: url, generation: playbackGeneration)
+            } else if onlineResolver != nil, currentTrack != nil, currentPlaylist != nil {
+                playTrack(at: currentIndex)
             } else if currentPlaylist != nil {
                 // A download can disappear while the app is paused or syncing. A play
                 // tap must never silently do nothing on that stale queue entry.
@@ -947,6 +960,9 @@ final class WatchPlayer: ObservableObject {
         cancelActivationTimeout()
         currentStreamURL = nil
         streamStartedAt = nil
+        streamWaitingSince = nil
+        currentStreamIsDirect = false
+        fallbackStreamAttempted = false
         streamCacheRequested = false
         waitingForRefill = false
         boostPreparing = false
@@ -1053,27 +1069,90 @@ final class WatchPlayer: ObservableObject {
 
     private func startStream(track: Track, resolver: MusicResolver, generation: Int) {
         let formatID = ResolverSettings.shared.formatID
-        let useStream: @MainActor (URL?) -> Void = { [weak self] url in
+        let useStream: @MainActor (URL?, Bool, Bool) -> Void = { [weak self] url, isDirect, exhaustedFallback in
             guard let self, self.playbackGeneration == generation else { return }
             self.sourceTask = nil
+            if exhaustedFallback { self.fallbackStreamAttempted = true }
             guard let url else {
                 self.error = "This track has no playable stream."
                 self.handleUnplayable(track: track, reason: "invalid stream")
                 return
             }
             self.currentStreamURL = url
+            self.currentStreamIsDirect = isDirect
             self.activateSessionAndPlay(url: url, generation: generation)
         }
-        if formatID.isEmpty {
-            // The resolver's unqualified stream is its highest available format.
-            useStream(resolver.streamURL(track.videoId))
+        if DirectStreamResolver.preferDirectStream(formatID: formatID, baseURL: resolver.baseURL) {
+            sourceTask = Task {
+                if let directURL = await DirectStreamResolver.shared.resolve(track.videoId) {
+                    guard !Task.isCancelled else { return }
+                    useStream(directURL, true, false)
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                useStream(resolver.streamURL(track.videoId), false, true)
+            }
+        } else if formatID.isEmpty {
+            useStream(resolver.streamURL(track.videoId), false, false)
         } else {
             player?.pause()
             sourceTask = Task {
-                let catalog = try? await resolver.resolve(track.videoId)
+                if let catalog = try? await resolver.resolve(track.videoId),
+                   let url = catalog.preferred(formatID).flatMap({ resolver.streamURL(track.videoId, format: $0) }) {
+                    guard !Task.isCancelled else { return }
+                    useStream(url, false, false)
+                    return
+                }
                 guard !Task.isCancelled else { return }
-                let url = catalog?.preferred(formatID).flatMap { resolver.streamURL(track.videoId, format: $0) }
-                useStream(url ?? resolver.streamURL(track.videoId))
+                if let directURL = await DirectStreamResolver.shared.resolve(track.videoId) {
+                    guard !Task.isCancelled else { return }
+                    useStream(directURL, true, true)
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                useStream(resolver.streamURL(track.videoId), false, true)
+            }
+        }
+    }
+
+    private func attemptStreamFallback(track: Track, resolver: MusicResolver, generation: Int, reason: String) {
+        guard playbackGeneration == generation, !fallbackStreamAttempted else { return }
+        fallbackStreamAttempted = true
+        // Advance playbackGeneration so any second failure callback already queued for the
+        // failed primary AVPlayerItem (e.g. both .failed KVO and FailedToPlayToEndTime) is ignored.
+        playbackGeneration += 1
+        let fallbackGen = playbackGeneration
+        let wasDirect = currentStreamIsDirect
+        WatchDiagnostics.shared.log("stream fallback (\(wasDirect ? "direct->resolver" : "resolver->direct")) for \"\(track.title.prefix(30))\": \(reason)")
+        removeItemObservers()
+        stopStallTimer()
+        playerItem = nil
+        sourceTask?.cancel()
+        sourceTask = Task { [weak self] in
+            let fallbackURL: URL?
+            let nextIsDirect: Bool
+            if wasDirect {
+                await DirectStreamResolver.shared.invalidate(track.videoId)
+                fallbackURL = resolver.streamURL(track.videoId)
+                nextIsDirect = false
+            } else {
+                fallbackURL = await DirectStreamResolver.shared.resolve(track.videoId)
+                nextIsDirect = true
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.playbackGeneration == fallbackGen else { return }
+                self.sourceTask = nil
+                guard let fallbackURL else {
+                    self.finishedGeneration = fallbackGen
+                    self.error = "Couldn’t stream this track. Check your connection."
+                    self.handleUnplayable(track: track, reason: reason)
+                    return
+                }
+                self.currentStreamURL = fallbackURL
+                self.currentStreamIsDirect = nextIsDirect
+                self.streamCacheRequested = false
+                self.activateSessionAndPlay(url: fallbackURL, generation: fallbackGen)
             }
         }
     }
@@ -1104,8 +1183,12 @@ final class WatchPlayer: ObservableObject {
     /// showing "playing" over silence and nothing ever advanced.
     private func handleItemFailedMidPlayback(generation: Int, error: String?) {
         guard generation == playbackGeneration, finishedGeneration != generation else { return }
-        finishedGeneration = generation
         let track = currentTrack ?? Track(id: "", videoId: "", title: "?", artist: "", durationSeconds: 0)
+        if currentStreamURL != nil, currentTime < 3, !fallbackStreamAttempted, let resolver = onlineResolver {
+            attemptStreamFallback(track: track, resolver: resolver, generation: generation, reason: "failed mid-track: \(error ?? "unknown")")
+            return
+        }
+        finishedGeneration = generation
         // Don't delete the file: mid-track failures can be transient (decoder/route), and
         // launch validation already purges files that are genuinely unplayable.
         handleUnplayable(track: track, reason: "failed mid-track: \(error ?? "unknown")")
@@ -1114,6 +1197,7 @@ final class WatchPlayer: ObservableObject {
     private func stopPlayback() {
         sourceTask?.cancel()
         sourceTask = nil
+        streamWaitingSince = nil
         tearDownPlayer()
         isPlaying = false
         currentTime = 0
@@ -1168,11 +1252,15 @@ final class WatchPlayer: ObservableObject {
         if url.isFileURL { currentStreamURL = nil }
         avPlayer.automaticallyWaitsToMinimizeStalling = !url.isFileURL
         streamStartedAt = url.isFileURL ? nil : Date()
+        streamWaitingSince = nil
         removeItemObservers()
 
         WatchDiagnostics.shared.log("  creating player item")
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
+        if !url.isFileURL {
+            item.preferredForwardBufferDuration = 5
+        }
         // Some downloaded AAC files report twice their audio length through AVAsset.
         // AVAudioFile reads the actual frame count without decoding the song. Set the
         // native end time before playback so even a moving clock cannot play the tail.
@@ -1239,6 +1327,7 @@ final class WatchPlayer: ObservableObject {
                     }
                     self.updateNowPlaying()
                     self.saveLastPlayed()
+                    self.prefetchNextOnlineTrack()
                     let artworkGen = capturedGen
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -1249,9 +1338,14 @@ final class WatchPlayer: ObservableObject {
                     // A failing item can also post FailedToPlayToEndTime; both routes
                     // share finishedGeneration so one bad track is skipped exactly once.
                     guard self.finishedGeneration != capturedGen else { return }
-                    self.finishedGeneration = capturedGen
                     let msg = errMsg ?? "Playback failed"
                     let failed = self.currentTrack
+                    if !url.isFileURL, !self.fallbackStreamAttempted,
+                       let track = failed, let resolver = self.onlineResolver {
+                        self.attemptStreamFallback(track: track, resolver: resolver, generation: capturedGen, reason: "load failed: \(msg)")
+                        return
+                    }
+                    self.finishedGeneration = capturedGen
                     print("[Player] \u{2717} \(failed?.title ?? "?"): \(msg)")
                     // Corrupt file — delete it + ask the phone to re-send a clean copy.
                     if url.isFileURL, let vid = failed?.videoId, !vid.isEmpty {
@@ -1288,9 +1382,14 @@ final class WatchPlayer: ObservableObject {
             Task { @MainActor in
                 guard let self, self.currentTrack != nil, let player = self.player else { return }
                 let t = player.currentTime().seconds
-                if let started = self.streamStartedAt, self.isPlaying,
-                   player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-                   Date().timeIntervalSince(started) < 60 { return }
+                if self.streamStartedAt != nil, self.isPlaying,
+                   player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                    let since = self.streamWaitingSince ?? Date()
+                    self.streamWaitingSince = since
+                    if Date().timeIntervalSince(since) < 25 { return }
+                } else {
+                    self.streamWaitingSince = nil
+                }
 
                 // Watchdog first: it covers the stopped-player case the stall detector
                 // ignores. If it changed track, this tick's samples are stale.
@@ -1374,7 +1473,8 @@ final class WatchPlayer: ObservableObject {
         if isPlaying, abs(t - currentTime) > 0.05 { lastAudibleAt = Date() }
         currentTime = t
         var needsNowPlayingUpdate = false
-        if isPlaying, t > 0, !streamCacheRequested, let url = currentStreamURL, let track = currentTrack {
+        if isPlaying, t >= 5.0, player?.timeControlStatus == .playing,
+           !streamCacheRequested, let url = currentStreamURL, let track = currentTrack {
             streamCacheRequested = true
             WatchFileReceiver.shared.cacheStream(url, track: track)
             // Re-anchor Now Playing and the widget clock once stream buffering finishes

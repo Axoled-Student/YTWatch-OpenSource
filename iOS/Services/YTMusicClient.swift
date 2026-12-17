@@ -960,19 +960,17 @@ final class YTMusicClient: NSObject, ObservableObject {
         let (data, resp) = try await Self.anonSession.data(for: req)
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let ps = json?["playabilityStatus"] as? [String: Any]
-        guard ps?["status"] as? String == "OK", let sd = json?["streamingData"] as? [String: Any] else {
+        guard ps?["status"] as? String == "OK", json?["streamingData"] is [String: Any] else {
             let why = ps?["reason"] as? String ?? ps?["status"] as? String ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)"
             print("[YTM][VISIONOS] not playable: \(why) (visitor id: \(!anonVisitorData.isEmpty))")
             throw YTMError.parseError("VISIONOS: \(why)")
         }
-        // AAC only: the Watch can't play webm/opus.
-        let best = (sd["adaptiveFormats"] as? [[String: Any]] ?? [])
-            .filter { ($0["mimeType"] as? String ?? "").hasPrefix("audio/mp4") && $0["url"] is String }
-            .max { ($0["bitrate"] as? Int ?? 0) < ($1["bitrate"] as? Int ?? 0) }
-        guard let urlStr = best?["url"] as? String, let url = makeURL(urlStr) else {
+        // AAC only: the Watch can't play webm/opus. Prefer the default/original audio track
+        // on multi-language (auto-dubbed) videos.
+        guard let url = DirectStreamResolver.pickBestAudioURL(from: data) else {
             throw YTMError.parseError("VISIONOS: no AAC url")
         }
-        print("[YTM][VISIONOS] ✓ itag=\(best?["itag"] ?? "?")")
+        print("[YTM][VISIONOS] ✓ resolved AAC stream")
         return url
     }
 
