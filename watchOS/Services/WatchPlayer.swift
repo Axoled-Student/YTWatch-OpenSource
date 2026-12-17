@@ -119,6 +119,7 @@ final class WatchPlayer: ObservableObject {
                 queue.append(suspendedOnlineIndices)
                 suspendedOnlineIndices = []
                 queueRevision += 1
+                WidgetPublisher.shared.schedule()
                 extendOnlineQueueIfNeeded()
             } else {
                 refillTask?.cancel()
@@ -127,6 +128,7 @@ final class WatchPlayer: ObservableObject {
                 suspendedOnlineIndices = queue.upNext(limit: queue.order.count)
                 queue.trimUpcoming()
                 queueRevision += 1
+                WidgetPublisher.shared.schedule()
                 if finishedGeneration == playbackGeneration, isPlaying { stopPlayback() }
             }
         }
@@ -608,6 +610,7 @@ final class WatchPlayer: ObservableObject {
         queue.append(Array(start..<playlist.tracks.count))
         currentPlaylist = playlist
         queueRevision += 1
+        WidgetPublisher.shared.schedule()
     }
 
     /// Shuffle every downloaded track across ALL albums/playlists and play them in
@@ -683,6 +686,7 @@ final class WatchPlayer: ObservableObject {
         playbackWatchdog.userTookControl()
         if sourceTask != nil {
             isPlaying = true
+            updateNowPlaying()
             return
         }
         if activationTimeout != nil {
@@ -1369,11 +1373,14 @@ final class WatchPlayer: ObservableObject {
         guard currentTrack != nil, !t.isNaN else { return }
         if isPlaying, abs(t - currentTime) > 0.05 { lastAudibleAt = Date() }
         currentTime = t
+        var needsNowPlayingUpdate = false
         if isPlaying, t > 0, !streamCacheRequested, let url = currentStreamURL, let track = currentTrack {
             streamCacheRequested = true
             WatchFileReceiver.shared.cacheStream(url, track: track)
+            // Re-anchor Now Playing and the widget clock once stream buffering finishes
+            // and audio is actually advancing.
+            needsNowPlayingUpdate = true
         }
-        var needsNowPlayingUpdate = false
 
         // Fall back to container duration only when metadata duration is unknown.
         if knownTrackDuration <= 0 && duration <= 0,
@@ -1512,6 +1519,7 @@ final class WatchPlayer: ObservableObject {
         guard let track = currentTrack else {
             center.nowPlayingInfo = nil
             center.playbackState = .stopped
+            WidgetPublisher.shared.schedule()
             return
         }
         var info: [String: Any] = [
