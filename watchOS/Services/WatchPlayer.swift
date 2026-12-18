@@ -1353,7 +1353,6 @@ final class WatchPlayer: ObservableObject {
         if !url.isFileURL {
             item.preferredForwardBufferDuration = 2
             if let streamDur = currentStreamDuration, streamDur.isFinite, streamDur > 0 {
-                item.forwardPlaybackEndTime = CMTime(seconds: streamDur + 0.5, preferredTimescale: 44_100)
                 duration = streamDur
                 WatchDiagnostics.shared.log("  stream length \(WatchDiagnostics.seconds(streamDur))")
             }
