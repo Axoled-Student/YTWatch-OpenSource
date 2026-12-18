@@ -91,6 +91,38 @@ final class StreamingTests: XCTestCase {
         XCTAssertNil(DirectStreamResolver.pickBestAudioURL(from: unplayable))
     }
 
+    func testDirectStreamResolverExtractsDurationAndResponseVisitorData() {
+        let withApproxMs = Data(#"""
+        {
+          "responseContext": { "visitorData": "CgtRespVisitor123" },
+          "playabilityStatus": { "status": "OK" },
+          "videoDetails": { "lengthSeconds": "159" },
+          "streamingData": {
+            "adaptiveFormats": [
+              { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 130000, "approxDurationMs": "158988", "url": "https://rr1.googlevideo.com/videoplayback?itag=140" }
+            ]
+          }
+        }
+        """#.utf8)
+        let stream = DirectStreamResolver.pickBestAudioStream(from: withApproxMs)
+        XCTAssertEqual(stream?.url.absoluteString, "https://rr1.googlevideo.com/videoplayback?itag=140")
+        XCTAssertEqual(stream?.durationSeconds ?? 0, 158.988, accuracy: 0.001)
+        XCTAssertEqual(DirectStreamResolver.extractResponseVisitorData(from: withApproxMs), "CgtRespVisitor123")
+
+        let fallbackToVideoDetails = Data(#"""
+        {
+          "playabilityStatus": { "status": "OK" },
+          "videoDetails": { "lengthSeconds": "184" },
+          "streamingData": {
+            "adaptiveFormats": [
+              { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 130000, "url": "https://rr1.googlevideo.com/videoplayback?itag=140" }
+            ]
+          }
+        }
+        """#.utf8)
+        XCTAssertEqual(DirectStreamResolver.pickBestAudioStream(from: fallbackToVideoDetails)?.durationSeconds, 184)
+    }
+
     func testDirectStreamPreferenceAndHelpers() {
         XCTAssertTrue(DirectStreamResolver.preferDirectStream(formatID: "", baseURL: MusicResolver.defaultURL))
         XCTAssertFalse(DirectStreamResolver.preferDirectStream(formatID: "141", baseURL: MusicResolver.defaultURL))

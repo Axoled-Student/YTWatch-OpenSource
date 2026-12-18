@@ -128,4 +128,58 @@ final class EndOfItemDetectorTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - StreamDurationPolicy
+
+    func testInflatedDoubledStreamContainerIsClamped() {
+        // Repro of Otonose Kanade "You & aIzu" (159s real vs 317s 2x container)
+        // and Kano "Mawaru Sora Usagi" (184s real vs 368s 2x container).
+        XCTAssertTrue(StreamDurationPolicy.isInflatedContainerDuration(assetDuration: 317, expectedDuration: 159))
+        XCTAssertTrue(StreamDurationPolicy.isInflatedContainerDuration(assetDuration: 368, expectedDuration: 184))
+        // Normal slight metadata variance must NOT be clamped.
+        XCTAssertFalse(StreamDurationPolicy.isInflatedContainerDuration(assetDuration: 165, expectedDuration: 159))
+        XCTAssertFalse(StreamDurationPolicy.isInflatedContainerDuration(assetDuration: 40, expectedDuration: 30))
+
+        let fromStream = StreamDurationPolicy.resolve(
+            assetDuration: 317,
+            existingPlaybackEndTime: nil,
+            streamDuration: 158.9,
+            metadataDuration: 159
+        )
+        XCTAssertEqual(fromStream, .init(displayDuration: 158.9, forwardPlaybackEndTime: 159.4))
+
+        let fromMetadata = StreamDurationPolicy.resolve(
+            assetDuration: 368,
+            existingPlaybackEndTime: nil,
+            streamDuration: nil,
+            metadataDuration: 184
+        )
+        XCTAssertEqual(fromMetadata, .init(displayDuration: 184, forwardPlaybackEndTime: 185))
+
+        // Existing forwardPlaybackEndTime (e.g. from AVAudioFile or pre-set stream duration) is preserved.
+        let withExisting = StreamDurationPolicy.resolve(
+            assetDuration: 317,
+            existingPlaybackEndTime: 159.4,
+            streamDuration: 158.9,
+            metadataDuration: 159
+        )
+        XCTAssertEqual(withExisting, .init(displayDuration: 159.4, forwardPlaybackEndTime: nil))
+
+        // Non-inflated container uses asset duration without clamping.
+        let normal = StreamDurationPolicy.resolve(
+            assetDuration: 161,
+            existingPlaybackEndTime: nil,
+            streamDuration: nil,
+            metadataDuration: 159
+        )
+        XCTAssertEqual(normal, .init(displayDuration: 161, forwardPlaybackEndTime: nil))
+    }
+
+    func testNearEffectiveEndBypassesBufferingGrace() {
+        XCTAssertTrue(StreamDurationPolicy.isNearEffectiveEnd(time: 158.0, effectiveEnd: 159.0))
+        XCTAssertTrue(StreamDurationPolicy.isNearEffectiveEnd(time: 157.0, effectiveEnd: 159.0))
+        XCTAssertFalse(StreamDurationPolicy.isNearEffectiveEnd(time: 150.0, effectiveEnd: 159.0))
+        XCTAssertFalse(StreamDurationPolicy.isNearEffectiveEnd(time: 2.0, effectiveEnd: 3.0))
+        XCTAssertFalse(StreamDurationPolicy.isNearEffectiveEnd(time: 158.0, effectiveEnd: nil))
+    }
 }

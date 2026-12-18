@@ -61,3 +61,66 @@ struct EndOfItemDetector: Equatable {
         return time >= d - endTolerance
     }
 }
+
+/// Resolves trustworthy playback duration and `forwardPlaybackEndTime` for tracks whose
+/// MP4/AAC container reports an inflated duration (commonly ~2× on YouTube DASH `audio/mp4`
+/// streams, where AVPlayer otherwise keeps running silently past the real song end).
+enum StreamDurationPolicy {
+    struct ResolvedDuration: Equatable, Sendable {
+        /// Duration to display in Now Playing / scrubber.
+        let displayDuration: Double
+        /// Optional `forwardPlaybackEndTime` to install on the `AVPlayerItem` so AVPlayer
+        /// stops and posts `AVPlayerItemDidPlayToEndTime` instead of playing a silent tail.
+        let forwardPlaybackEndTime: Double?
+    }
+
+    /// True when `assetDuration` looks like an inflated/doubled container length compared
+    /// to a known real duration (e.g. 317s container vs 159s track, or 368s vs 184s).
+    /// Requires both >25% and >15s excess so ordinary metadata variance is untouched.
+    static func isInflatedContainerDuration(assetDuration: Double, expectedDuration: Double) -> Bool {
+        guard assetDuration.isFinite, expectedDuration.isFinite,
+              assetDuration > 0, expectedDuration > 0 else { return false }
+        return assetDuration > expectedDuration * 1.25 && (assetDuration - expectedDuration) > 15
+    }
+
+    /// Decide the display duration and optional `forwardPlaybackEndTime` once an item reports
+    /// `assetDuration`.
+    static func resolve(
+        assetDuration: Double?,
+        existingPlaybackEndTime: Double?,
+        streamDuration: Double?,
+        metadataDuration: Double
+    ) -> ResolvedDuration? {
+        let validExistingEnd = existingPlaybackEndTime.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        let validAsset = assetDuration.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        let validStream = streamDuration.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        let validMeta = (metadataDuration.isFinite && metadataDuration > 0) ? metadataDuration : nil
+        let expected = validStream ?? validMeta
+
+        if let existingEnd = validExistingEnd {
+            let effective = EndOfItemDetector.effectiveEndTime(itemDuration: validAsset, playbackEndTime: existingEnd) ?? existingEnd
+            return ResolvedDuration(displayDuration: effective, forwardPlaybackEndTime: nil)
+        }
+
+        if let asset = validAsset {
+            if let expected, isInflatedContainerDuration(assetDuration: asset, expectedDuration: expected) {
+                let margin = validStream != nil ? 0.5 : 1.0
+                return ResolvedDuration(displayDuration: expected, forwardPlaybackEndTime: expected + margin)
+            }
+            return ResolvedDuration(displayDuration: asset, forwardPlaybackEndTime: nil)
+        }
+
+        if let expected {
+            return ResolvedDuration(displayDuration: expected, forwardPlaybackEndTime: nil)
+        }
+        return nil
+    }
+
+    /// True when playback is already at or near the effective end of the track, so a
+    /// `.waitingToPlayAtSpecifiedRate` stall should not get the 25-second mid-track
+    /// network buffering grace period.
+    static func isNearEffectiveEnd(time: Double, effectiveEnd: Double?) -> Bool {
+        guard time.isFinite, let end = effectiveEnd, end.isFinite, end > 5 else { return false }
+        return time >= end - 2.0
+    }
+}
