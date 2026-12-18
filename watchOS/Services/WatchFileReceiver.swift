@@ -218,35 +218,41 @@ final class WatchFileReceiver: NSObject, ObservableObject {
     }
 
     func cacheStream(_ url: URL, track: Track) {
+        Task { _ = await self.cacheStreamAsync(url, track: track) }
+    }
+
+    @discardableResult
+    func cacheStreamAsync(_ url: URL, track: Track) async -> Bool {
         let id = track.videoId
-        guard MusicResolver.validVideoID(id), streamCache.begin(id, isCached: isAvailable(id)) else { return }
-        Task {
-            defer { streamCache.finish(id) }
-            do {
-                var request = URLRequest(url: url, timeoutInterval: 120)
-                if DirectStreamResolver.isGoogleVideoHost(url) {
-                    // googlevideo throttles plain GETs to ~32 KB/s; Range: bytes=0- downloads at full speed.
-                    request.setValue("bytes=0-", forHTTPHeaderField: "Range")
-                }
-                let (file, response) = try await URLSession.shared.download(for: request)
-                defer { try? fm.removeItem(at: file) }
-                let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard let http = response as? HTTPURLResponse,
-                      StreamCacheBookkeeping.accepts(status: http.statusCode, mime: http.mimeType,
-                                                    bytes: bytes, expectedBytes: http.expectedContentLength,
-                                                    contentRange: http.value(forHTTPHeaderField: "Content-Range")),
-                      !isAvailable(id) else { return }
-                let destination = Self.audioDirectory.appendingPathComponent("\(id).m4a")
-                try Self.installFile(from: file, at: destination)
-                audioBytesOnDisk += Int64(bytes)
-                markFileAvailable(videoId: id)
-                upsertTrackDeferred(track, playlistId: Self.streamCachePlaylistID, playlistTitle: "Cached Music", indexInPlaylist: -1)
-                scheduleLibraryFlush()
-                flushLibraryNow()
-                WatchDiagnostics.shared.log("cached stream \(id)")
-            } catch {
-                WatchDiagnostics.shared.log("stream cache failed for \(id): \(error.localizedDescription)")
+        if isAvailable(id) { return true }
+        guard MusicResolver.validVideoID(id), streamCache.begin(id, isCached: false) else { return false }
+        defer { streamCache.finish(id) }
+        do {
+            var request = URLRequest(url: url, timeoutInterval: 120)
+            if DirectStreamResolver.isGoogleVideoHost(url) {
+                // googlevideo throttles plain GETs to ~32 KB/s; Range: bytes=0- downloads at full speed.
+                request.setValue("bytes=0-", forHTTPHeaderField: "Range")
             }
+            let (file, response) = try await URLSession.shared.download(for: request)
+            defer { try? fm.removeItem(at: file) }
+            let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard let http = response as? HTTPURLResponse,
+                  StreamCacheBookkeeping.accepts(status: http.statusCode, mime: http.mimeType,
+                                                bytes: bytes, expectedBytes: http.expectedContentLength,
+                                                contentRange: http.value(forHTTPHeaderField: "Content-Range")),
+                  !isAvailable(id) else { return isAvailable(id) }
+            let destination = Self.audioDirectory.appendingPathComponent("\(id).m4a")
+            try Self.installFile(from: file, at: destination)
+            audioBytesOnDisk += Int64(bytes)
+            markFileAvailable(videoId: id)
+            upsertTrackDeferred(track, playlistId: Self.streamCachePlaylistID, playlistTitle: "Cached Music", indexInPlaylist: -1)
+            scheduleLibraryFlush()
+            flushLibraryNow()
+            WatchDiagnostics.shared.log("cached stream \(id)")
+            return true
+        } catch {
+            WatchDiagnostics.shared.log("stream cache failed for \(id): \(error.localizedDescription)")
+            return false
         }
     }
 

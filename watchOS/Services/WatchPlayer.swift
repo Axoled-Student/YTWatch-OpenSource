@@ -146,11 +146,14 @@ final class WatchPlayer: ObservableObject {
     private var waitingForRefill = false
     private var sourceTask: Task<Void, Never>?
     private var currentStreamURL: URL?
+    private var currentStreamDuration: Double?
     private var streamStartedAt: Date?
     private var streamWaitingSince: Date?
     private var currentStreamIsDirect = false
     private var fallbackStreamAttempted = false
     private var streamCacheRequested = false
+    private var preloadTask: Task<Void, Never>?
+    private var preloadingVideoId: String?
 
     // Sleep timer
     @Published var sleepTimerRemaining: TimeInterval? = nil
@@ -544,6 +547,9 @@ final class WatchPlayer: ObservableObject {
     private func resetOnlineQueue() {
         refillTask?.cancel()
         refillTask = nil
+        preloadTask?.cancel()
+        preloadTask = nil
+        preloadingVideoId = nil
         waitingForRefill = false
         onlineResolver = nil
         onlineCandidates = []
@@ -614,14 +620,84 @@ final class WatchPlayer: ObservableObject {
         currentPlaylist = playlist
         queueRevision += 1
         WidgetPublisher.shared.schedule()
-        prefetchNextOnlineTrack()
+        preloadNextOnlineTrack(downloadAudio: currentStreamURL == nil || streamCacheRequested)
     }
 
-    private func prefetchNextOnlineTrack() {
-        guard onlineResolver != nil, let next = upNextTracks.first,
-              WatchFileReceiver.shared.audioURL(for: next.videoId) == nil else { return }
+    private func preloadNextOnlineTrack(downloadAudio: Bool) {
+        guard let resolver = onlineResolver, let next = upNextTracks.first else {
+            preloadTask?.cancel()
+            preloadTask = nil
+            preloadingVideoId = nil
+            return
+        }
         let videoId = next.videoId
-        Task { await DirectStreamResolver.shared.prefetch(videoId) }
+        let formatID = ResolverSettings.shared.formatID
+        let receiver = WatchFileReceiver.shared
+
+        if receiver.audioURL(for: videoId) != nil {
+            if preloadingVideoId != nil {
+                preloadTask?.cancel()
+                preloadTask = nil
+                preloadingVideoId = nil
+            }
+            if receiver.thumbnailURL(for: videoId) == nil {
+                Task { _ = await receiver.cacheStreamArtwork(for: next) }
+            }
+            return
+        }
+
+        if !downloadAudio {
+            if DirectStreamResolver.preferDirectStream(formatID: formatID, baseURL: resolver.baseURL) {
+                Task { await DirectStreamResolver.shared.prefetch(videoId) }
+            }
+            if receiver.thumbnailURL(for: videoId) == nil {
+                Task { _ = await receiver.cacheStreamArtwork(for: next) }
+            }
+            return
+        }
+
+        if preloadingVideoId == videoId, preloadTask != nil { return }
+        preloadTask?.cancel()
+        preloadingVideoId = videoId
+        preloadTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.preloadingVideoId == videoId {
+                    self?.preloadTask = nil
+                    self?.preloadingVideoId = nil
+                }
+            }
+            async let artworkTask: Bool = receiver.cacheStreamArtwork(for: next)
+            let streamURL = await Self.resolvePreloadURL(for: videoId, resolver: resolver, formatID: formatID)
+            guard !Task.isCancelled, let streamURL else {
+                _ = await artworkTask
+                return
+            }
+            let cached = await receiver.cacheStreamAsync(streamURL, track: next)
+            _ = await artworkTask
+            if cached {
+                WatchDiagnostics.shared.log("preloaded next \"\(next.title.prefix(30))\"")
+            }
+        }
+    }
+
+    private static func resolvePreloadURL(for videoId: String, resolver: MusicResolver, formatID: String) async -> URL? {
+        if DirectStreamResolver.preferDirectStream(formatID: formatID, baseURL: resolver.baseURL) {
+            if let direct = await DirectStreamResolver.shared.resolveStream(videoId) {
+                return direct.url
+            }
+            return resolver.streamURL(videoId)
+        }
+        if formatID.isEmpty {
+            return resolver.streamURL(videoId)
+        }
+        if let catalog = try? await resolver.resolve(videoId),
+           let url = catalog.preferred(formatID).flatMap({ resolver.streamURL(videoId, format: $0) }) {
+            return url
+        }
+        if let direct = await DirectStreamResolver.shared.resolveStream(videoId) {
+            return direct.url
+        }
+        return resolver.streamURL(videoId)
     }
 
     /// Shuffle every downloaded track across ALL albums/playlists and play them in
@@ -680,6 +756,7 @@ final class WatchPlayer: ObservableObject {
         queueRevision += 1
         haptic(.click)
         WidgetPublisher.shared.schedule()
+        preloadNextOnlineTrack(downloadAudio: currentStreamURL == nil || streamCacheRequested)
     }
 
     /// Move a queued track to play immediately after the current one.
@@ -690,6 +767,7 @@ final class WatchPlayer: ObservableObject {
         queueRevision += 1
         haptic(.click)
         WidgetPublisher.shared.schedule()
+        preloadNextOnlineTrack(downloadAudio: currentStreamURL == nil || streamCacheRequested)
     }
 
     func play() {
@@ -790,6 +868,7 @@ final class WatchPlayer: ObservableObject {
         // and keeps the current song at the front, so shuffle never gets "stuck".
         buildQueue(startingAt: currentIndex)
         WidgetPublisher.shared.schedule()
+        preloadNextOnlineTrack(downloadAudio: currentStreamURL == nil || streamCacheRequested)
     }
 
     func toggleRepeat() {
@@ -959,6 +1038,7 @@ final class WatchPlayer: ObservableObject {
         sourceTask = nil
         cancelActivationTimeout()
         currentStreamURL = nil
+        currentStreamDuration = nil
         streamStartedAt = nil
         streamWaitingSince = nil
         currentStreamIsDirect = false
@@ -1036,8 +1116,11 @@ final class WatchPlayer: ObservableObject {
                 self.updateNowPlaying()
             }
             if localURL == nil {
+                preloadNextOnlineTrack(downloadAudio: false)
                 startStream(track: track, resolver: resolver, generation: gen)
                 return
+            } else {
+                preloadNextOnlineTrack(downloadAudio: true)
             }
         }
         guard let url = localURL else { return }
@@ -1069,7 +1152,7 @@ final class WatchPlayer: ObservableObject {
 
     private func startStream(track: Track, resolver: MusicResolver, generation: Int) {
         let formatID = ResolverSettings.shared.formatID
-        let useStream: @MainActor (URL?, Bool, Bool) -> Void = { [weak self] url, isDirect, exhaustedFallback in
+        let useStream: @MainActor (URL?, Double?, Bool, Bool) -> Void = { [weak self] url, streamDuration, isDirect, exhaustedFallback in
             guard let self, self.playbackGeneration == generation else { return }
             self.sourceTask = nil
             if exhaustedFallback { self.fallbackStreamAttempted = true }
@@ -1079,38 +1162,39 @@ final class WatchPlayer: ObservableObject {
                 return
             }
             self.currentStreamURL = url
+            self.currentStreamDuration = streamDuration
             self.currentStreamIsDirect = isDirect
             self.activateSessionAndPlay(url: url, generation: generation)
         }
         if DirectStreamResolver.preferDirectStream(formatID: formatID, baseURL: resolver.baseURL) {
             sourceTask = Task {
-                if let directURL = await DirectStreamResolver.shared.resolve(track.videoId) {
+                if let direct = await DirectStreamResolver.shared.resolveStream(track.videoId) {
                     guard !Task.isCancelled else { return }
-                    useStream(directURL, true, false)
+                    useStream(direct.url, direct.durationSeconds, true, false)
                     return
                 }
                 guard !Task.isCancelled else { return }
-                useStream(resolver.streamURL(track.videoId), false, true)
+                useStream(resolver.streamURL(track.videoId), nil, false, true)
             }
         } else if formatID.isEmpty {
-            useStream(resolver.streamURL(track.videoId), false, false)
+            useStream(resolver.streamURL(track.videoId), nil, false, false)
         } else {
             player?.pause()
             sourceTask = Task {
                 if let catalog = try? await resolver.resolve(track.videoId),
                    let url = catalog.preferred(formatID).flatMap({ resolver.streamURL(track.videoId, format: $0) }) {
                     guard !Task.isCancelled else { return }
-                    useStream(url, false, false)
+                    useStream(url, nil, false, false)
                     return
                 }
                 guard !Task.isCancelled else { return }
-                if let directURL = await DirectStreamResolver.shared.resolve(track.videoId) {
+                if let direct = await DirectStreamResolver.shared.resolveStream(track.videoId) {
                     guard !Task.isCancelled else { return }
-                    useStream(directURL, true, true)
+                    useStream(direct.url, direct.durationSeconds, true, true)
                     return
                 }
                 guard !Task.isCancelled else { return }
-                useStream(resolver.streamURL(track.videoId), false, true)
+                useStream(resolver.streamURL(track.videoId), nil, false, true)
             }
         }
     }
@@ -1130,13 +1214,17 @@ final class WatchPlayer: ObservableObject {
         sourceTask?.cancel()
         sourceTask = Task { [weak self] in
             let fallbackURL: URL?
+            let fallbackDuration: Double?
             let nextIsDirect: Bool
             if wasDirect {
                 await DirectStreamResolver.shared.invalidate(track.videoId)
                 fallbackURL = resolver.streamURL(track.videoId)
+                fallbackDuration = nil
                 nextIsDirect = false
             } else {
-                fallbackURL = await DirectStreamResolver.shared.resolve(track.videoId)
+                let direct = await DirectStreamResolver.shared.resolveStream(track.videoId)
+                fallbackURL = direct?.url
+                fallbackDuration = direct?.durationSeconds
                 nextIsDirect = true
             }
             guard !Task.isCancelled else { return }
@@ -1150,6 +1238,7 @@ final class WatchPlayer: ObservableObject {
                     return
                 }
                 self.currentStreamURL = fallbackURL
+                self.currentStreamDuration = fallbackDuration
                 self.currentStreamIsDirect = nextIsDirect
                 self.streamCacheRequested = false
                 self.activateSessionAndPlay(url: fallbackURL, generation: fallbackGen)
@@ -1197,6 +1286,9 @@ final class WatchPlayer: ObservableObject {
     private func stopPlayback() {
         sourceTask?.cancel()
         sourceTask = nil
+        preloadTask?.cancel()
+        preloadTask = nil
+        preloadingVideoId = nil
         streamWaitingSince = nil
         tearDownPlayer()
         isPlaying = false
@@ -1259,13 +1351,18 @@ final class WatchPlayer: ObservableObject {
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         if !url.isFileURL {
-            item.preferredForwardBufferDuration = 5
+            item.preferredForwardBufferDuration = 2
+            if let streamDur = currentStreamDuration, streamDur.isFinite, streamDur > 0 {
+                duration = streamDur
+                WatchDiagnostics.shared.log("  stream length \(WatchDiagnostics.seconds(streamDur))")
+            }
         }
         // Some downloaded AAC files report twice their audio length through AVAsset.
         // AVAudioFile reads the actual frame count without decoding the song. Set the
         // native end time before playback so even a moving clock cannot play the tail.
         if url.isFileURL, let audio = try? AVAudioFile(forReading: url) {
-            let seconds = Double(audio.length) / audio.processingFormat.sampleRate
+            let rate = audio.fileFormat.sampleRate > 0 ? audio.fileFormat.sampleRate : audio.processingFormat.sampleRate
+            let seconds = rate > 0 ? Double(audio.length) / rate : 0
             if seconds.isFinite, seconds > 0 {
                 item.forwardPlaybackEndTime = CMTime(seconds: seconds, preferredTimescale: 44_100)
                 duration = seconds
@@ -1310,24 +1407,29 @@ final class WatchPlayer: ObservableObject {
                         self.player?.play()
                         self.player?.volume = self.currentVolume
                     }
-                    // Heal old-version downloads (durationSeconds=0) from the asset's
-                    // duration BEFORE publishing Now Playing, otherwise the lock screen
-                    // gets a 0-duration entry with a dead scrubber for those tracks.
-                    // Persisting is deferred, so this stays cheap.
-                    if self.knownTrackDuration <= 0 || !url.isFileURL {
-                        let actual = EndOfItemDetector.effectiveEndTime(
-                            itemDuration: dur, playbackEndTime: self.playerItem?.forwardPlaybackEndTime.seconds
-                        )
-                        if let actual {
-                            self.duration = actual
-                            if url.isFileURL, let vid = self.currentTrack?.videoId, actual < 100_000 {
-                                WatchFileReceiver.shared.updateTrackDuration(videoId: vid, duration: Int(actual.rounded()))
+                    // Resolve display duration and clamp inflated (often 2x) AAC container
+                    // durations so playback stops cleanly at the real song end instead of
+                    // running through a silent tail.
+                    if let resolved = StreamDurationPolicy.resolve(
+                        assetDuration: dur,
+                        existingPlaybackEndTime: self.playerItem?.forwardPlaybackEndTime.seconds,
+                        streamDuration: url.isFileURL ? nil : self.currentStreamDuration,
+                        metadataDuration: self.knownTrackDuration
+                    ) {
+                        if let clampEnd = resolved.forwardPlaybackEndTime {
+                            self.playerItem?.forwardPlaybackEndTime = CMTime(seconds: clampEnd, preferredTimescale: 44_100)
+                            WatchDiagnostics.shared.log("  clamped inflated container (\(dur.rounded())s -> \(resolved.displayDuration.rounded())s)")
+                        }
+                        if self.knownTrackDuration <= 0 || !url.isFileURL || resolved.forwardPlaybackEndTime != nil {
+                            self.duration = resolved.displayDuration
+                            if url.isFileURL, let vid = self.currentTrack?.videoId, resolved.displayDuration < 100_000 {
+                                WatchFileReceiver.shared.updateTrackDuration(videoId: vid, duration: Int(resolved.displayDuration.rounded()))
                             }
                         }
                     }
                     self.updateNowPlaying()
                     self.saveLastPlayed()
-                    self.prefetchNextOnlineTrack()
+                    self.preloadNextOnlineTrack(downloadAudio: url.isFileURL || self.streamCacheRequested)
                     let artworkGen = capturedGen
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -1382,8 +1484,17 @@ final class WatchPlayer: ObservableObject {
             Task { @MainActor in
                 guard let self, self.currentTrack != nil, let player = self.player else { return }
                 let t = player.currentTime().seconds
+                let liveItem = player.currentItem
+                let sameItem = liveItem != nil && liveItem === self.playerItem
+                let endTime = sameItem ? EndOfItemDetector.effectiveEndTime(
+                    itemDuration: liveItem?.duration.seconds,
+                    playbackEndTime: liveItem?.forwardPlaybackEndTime.seconds
+                ) : nil
+                let effectiveEnd = endTime ?? (self.duration > 0 ? self.duration : nil)
+
                 if self.streamStartedAt != nil, self.isPlaying,
-                   player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                   player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                   !StreamDurationPolicy.isNearEffectiveEnd(time: t, effectiveEnd: effectiveEnd) {
                     let since = self.streamWaitingSince ?? Date()
                     self.streamWaitingSince = since
                     if Date().timeIntervalSince(since) < 25 { return }
@@ -1400,16 +1511,12 @@ final class WatchPlayer: ObservableObject {
                 // Duration is read from the item the clock belongs to — mid-swap those can
                 // disagree, and a stale clock against a new shorter duration reads as an
                 // ending, skipping the track that just started.
-                let liveItem = player.currentItem
-                let sameItem = liveItem != nil && liveItem === self.playerItem
-                let endTime = sameItem ? EndOfItemDetector.effectiveEndTime(
-                    itemDuration: liveItem?.duration.seconds,
-                    playbackEndTime: liveItem?.forwardPlaybackEndTime.seconds
-                ) : nil
+                let effectiveRate: Float = (player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                    && StreamDurationPolicy.isNearEffectiveEnd(time: t, effectiveEnd: endTime)) ? 0 : player.rate
                 if self.endOfItemDetector.tick(
                     time: t,
                     itemDuration: endTime,
-                    rate: player.rate,
+                    rate: effectiveRate,
                     intendsToPlay: self.isPlaying
                 ) {
                     WatchDiagnostics.shared.log("end-of-item detected (no end notification) at \(String(format: "%.1f", t))s")
@@ -1473,20 +1580,36 @@ final class WatchPlayer: ObservableObject {
         if isPlaying, abs(t - currentTime) > 0.05 { lastAudibleAt = Date() }
         currentTime = t
         var needsNowPlayingUpdate = false
-        if isPlaying, t >= 5.0, player?.timeControlStatus == .playing,
+        if isPlaying, t >= 2.0, player?.timeControlStatus == .playing,
            !streamCacheRequested, let url = currentStreamURL, let track = currentTrack {
             streamCacheRequested = true
-            WatchFileReceiver.shared.cacheStream(url, track: track)
+            let gen = playbackGeneration
+            Task { @MainActor [weak self] in
+                _ = await WatchFileReceiver.shared.cacheStreamAsync(url, track: track)
+                guard let self, self.playbackGeneration == gen else { return }
+                self.preloadNextOnlineTrack(downloadAudio: true)
+            }
             // Re-anchor Now Playing and the widget clock once stream buffering finishes
             // and audio is actually advancing.
             needsNowPlayingUpdate = true
         }
 
-        // Fall back to container duration only when metadata duration is unknown.
+        // Fall back to container duration only when metadata duration is unknown,
+        // still guarding against inflated 2x AAC container durations.
         if knownTrackDuration <= 0 && duration <= 0,
            let d = playerItem?.duration.seconds, !d.isNaN, d > 0 {
-            duration = d
-            needsNowPlayingUpdate = true
+            if let resolved = StreamDurationPolicy.resolve(
+                assetDuration: d,
+                existingPlaybackEndTime: playerItem?.forwardPlaybackEndTime.seconds,
+                streamDuration: currentStreamURL == nil ? nil : currentStreamDuration,
+                metadataDuration: knownTrackDuration
+            ) {
+                if let clampEnd = resolved.forwardPlaybackEndTime {
+                    playerItem?.forwardPlaybackEndTime = CMTime(seconds: clampEnd, preferredTimescale: 44_100)
+                }
+                duration = resolved.displayDuration
+                needsNowPlayingUpdate = true
+            }
         }
 
         // NOTE: do NOT feed `stallDetector` here — it is owned exclusively by the

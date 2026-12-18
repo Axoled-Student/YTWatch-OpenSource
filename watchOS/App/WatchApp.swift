@@ -39,6 +39,7 @@ struct YTWatchWatchApp: App {
 
         _ = WatchFileReceiver.shared  // activate WCSession
         WatchPlayer.shared.configureAudioSession()
+        Task { await DirectStreamResolver.shared.warmUp() }
     }
 
     var body: some Scene {
