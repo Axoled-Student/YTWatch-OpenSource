@@ -257,6 +257,7 @@ final class WatchFileReceiver: NSObject, ObservableObject {
             markFileAvailable(videoId: id)
             upsertTrackDeferred(track, playlistId: Self.streamCachePlaylistID, playlistTitle: "Cached Music", indexInPlaylist: -1)
             scheduleLibraryFlush()
+            flushLibraryNow()
             WatchDiagnostics.shared.log("cached stream \(id)")
             return true
         } catch {
