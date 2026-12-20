@@ -395,10 +395,11 @@ struct PlaylistListView: View {
 private struct NowPlayingCard: View {
     let track: Track
     @ObservedObject private var player = WatchPlayer.shared
+    @ObservedObject private var clock = WatchPlayer.shared.clock
     @Environment(\.openNowPlaying) private var openNowPlaying
 
     private var fraction: Double {
-        let d = player.duration, t = player.currentTime
+        let d = clock.duration, t = clock.currentTime
         guard d.isFinite, t.isFinite, d > 0 else { return 0 }
         return min(1, max(0, t / d))
     }

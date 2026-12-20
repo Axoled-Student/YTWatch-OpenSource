@@ -76,10 +76,21 @@ struct RecentPlay: Codable, Identifiable {
     }
 }
 
+/// Dedicated observable clock so only progress views redraw each second instead of
+/// re-evaluating every screen observing WatchPlayer.shared.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var currentTime: Double = 0
+    @Published var duration: Double = 0
+}
+
 @MainActor
 final class WatchPlayer: ObservableObject {
 
     static let shared = WatchPlayer()
+
+    let clock = PlaybackClock()
+    private var isForegroundActive = true
 
     @Published var currentTrack: Track?
     @Published var currentPlaylist: Playlist?
@@ -90,8 +101,20 @@ final class WatchPlayer: ObservableObject {
         AudioOutputMode(rawValue: UserDefaults.standard.string(forKey: "audioOutputMode") ?? "") ?? .headphones
     @Published private(set) var activeAudioOutput: AudioOutputMode?
     private var audioOutputRevision = 0
-    @Published var currentTime: Double = 0
-    @Published var duration: Double = 0
+    private(set) var currentTime: Double = 0 {
+        didSet {
+            if isForegroundActive, abs(currentTime - clock.currentTime) >= 0.45 || currentTime == 0 {
+                clock.currentTime = currentTime
+            }
+        }
+    }
+    private(set) var duration: Double = 0 {
+        didSet {
+            if isForegroundActive, abs(duration - clock.duration) >= 0.1 || duration == 0 {
+                clock.duration = duration
+            }
+        }
+    }
     @Published var error: String?
     @Published var isShuffled = false
     @Published var repeatMode: RepeatMode = .none
@@ -375,8 +398,19 @@ final class WatchPlayer: ObservableObject {
         }
     }
 
+    /// Called when the app changes foreground visibility: skips UI clock publishes while
+    /// backgrounded to save battery and syncs immediately when returning to screen.
+    func setForegroundActive(_ active: Bool) {
+        isForegroundActive = active
+        if active {
+            clock.currentTime = currentTime
+            clock.duration = duration
+        }
+    }
+
     /// Called when the app comes back on screen: renews an expired speaker session.
     func appBecameActive() {
+        setForegroundActive(true)
         if outputMode == .speaker && isPlaying {
             SpeakerRuntime.shared.ensureRunning()
         }
@@ -646,11 +680,11 @@ final class WatchPlayer: ObservableObject {
             return
         }
 
-        if !downloadAudio {
+        if !downloadAudio || ProcessInfo.processInfo.isLowPowerModeEnabled {
             if DirectStreamResolver.preferDirectStream(formatID: formatID, baseURL: resolver.baseURL) {
                 Task { await DirectStreamResolver.shared.prefetch(videoId) }
             }
-            if receiver.thumbnailURL(for: videoId) == nil {
+            if !ProcessInfo.processInfo.isLowPowerModeEnabled, receiver.thumbnailURL(for: videoId) == nil {
                 Task { _ = await receiver.cacheStreamArtwork(for: next) }
             }
             return
@@ -1314,7 +1348,7 @@ final class WatchPlayer: ObservableObject {
         // beginPlayback swaps the item and calls play() in the same turn.
         p.actionAtItemEnd = .pause
         player = p
-        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let interval = CMTime(seconds: 1.0, preferredTimescale: 600)
         timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { @Sendable [weak self] _ in
             Task { @MainActor in
                 guard let self, let live = self.player, let item = live.currentItem,
@@ -1480,7 +1514,7 @@ final class WatchPlayer: ObservableObject {
 
     private func startStallTimer() {
         stallTimer?.invalidate()
-        stallTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.currentTrack != nil, let player = self.player else { return }
                 let t = player.currentTime().seconds
@@ -1542,6 +1576,8 @@ final class WatchPlayer: ObservableObject {
                 }
             }
         }
+        timer.tolerance = 0.25
+        stallTimer = timer
     }
 
     /// Returns true when it moved off the current track (or stopped).
@@ -1580,12 +1616,14 @@ final class WatchPlayer: ObservableObject {
         if isPlaying, abs(t - currentTime) > 0.05 { lastAudibleAt = Date() }
         currentTime = t
         var needsNowPlayingUpdate = false
-        if isPlaying, t >= 2.0, player?.timeControlStatus == .playing,
+        if isPlaying, t >= 10.0, player?.timeControlStatus == .playing,
            !streamCacheRequested, let url = currentStreamURL, let track = currentTrack {
             streamCacheRequested = true
             let gen = playbackGeneration
             Task { @MainActor [weak self] in
-                _ = await WatchFileReceiver.shared.cacheStreamAsync(url, track: track)
+                if !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    _ = await WatchFileReceiver.shared.cacheStreamAsync(url, track: track)
+                }
                 guard let self, self.playbackGeneration == gen else { return }
                 self.preloadNextOnlineTrack(downloadAudio: true)
             }

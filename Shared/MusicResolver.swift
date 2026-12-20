@@ -182,8 +182,13 @@ actor DirectStreamResolver {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
-        config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 20
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 18
+        config.httpMaximumConnectionsPerHost = 4
+        #if os(watchOS) || os(iOS)
+        config.networkServiceType = .avStreaming
+        #endif
         return URLSession(configuration: config)
     }()
 

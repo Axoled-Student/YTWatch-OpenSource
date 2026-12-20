@@ -3,6 +3,7 @@ import SwiftUI
 struct WatchSearchView: View {
     @ObservedObject private var settings = ResolverSettings.shared
     @ObservedObject private var player = WatchPlayer.shared
+    @AppStorage("watchUsePhoneSearch") private var usePhoneSearch = false
     @State private var text = ""
     @State private var results: [YouTubeMusicCatalog.Result] = []
     @State private var filter: YouTubeMusicCatalog.Filter = .all
@@ -83,7 +84,7 @@ struct WatchSearchView: View {
                 do {
                     let request = WatchSearchProxy.Request(query: requested, filter: requestedFilter)
                     let result = try await WatchSearchProxy.search(
-                        phone: { await WatchFileReceiver.shared.personalizedSearch(request) },
+                        phone: { usePhoneSearch ? await WatchFileReceiver.shared.personalizedSearch(request) : nil },
                         anonymous: { try await YouTubeMusicCatalog().search(requested, filter: requestedFilter) }
                     )
                     try Task.checkCancellation()
@@ -212,12 +213,16 @@ struct CacheIndicator: View {
 struct WatchStreamingSettings: View {
     @ObservedObject private var settings = ResolverSettings.shared
     @ObservedObject private var player = WatchPlayer.shared
+    @AppStorage("watchUsePhoneSearch") private var usePhoneSearch = false
 
     var body: some View {
         List {
             Section("Playback") {
                 Toggle("Auto queue", isOn: $player.autoQueueOnline)
                 NavigationLink("Streaming quality") { WatchQualityPicker() }
+            }
+            Section("Network") {
+                Toggle("iPhone search proxy", isOn: $usePhoneSearch)
             }
             Section("Music Server") {
                 ResolverURLEditor()

@@ -80,6 +80,20 @@ struct YouTubeMusicCatalog {
 
     static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        config.httpMaximumConnectionsPerHost = 4
+        #if os(watchOS) || os(iOS)
+        config.networkServiceType = .avStreaming
+        #endif
+        return URLSession(configuration: config)
+    }()
+
     private func request(_ endpoint: String, _ body: [String: String]) async throws -> Data {
         var request = URLRequest(url: URL(string: "https://music.youtube.com/youtubei/v1/\(endpoint)?prettyPrint=false")!,
                                  timeoutInterval: 10)
@@ -93,7 +107,7 @@ struct YouTubeMusicCatalog {
         var payload: [String: Any] = body
         payload["context"] = Self.context()
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return data
     }

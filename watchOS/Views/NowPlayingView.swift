@@ -166,6 +166,7 @@ private struct ScrollingTrackTitle: View {
     let title: String
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     @State private var titleWidth: CGFloat = 0
     @State private var started = Date()
 
@@ -177,7 +178,7 @@ private struct ScrollingTrackTitle: View {
             } else {
                 GeometryReader { geometry in
                     let distance = max(0, titleWidth - geometry.size.width)
-                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: distance == 0)) { context in
+                    TimelineView(.animation(minimumInterval: 1.0 / 12, paused: distance == 0 || isLuminanceReduced)) { context in
                         Text(title)
                             .fixedSize()
                             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { titleWidth = $0 }
@@ -562,6 +563,7 @@ private struct SystemVolumeControl: WKInterfaceObjectRepresentable {
 
 private struct DimNowPlaying: View {
     @ObservedObject private var player = WatchPlayer.shared
+    @ObservedObject private var playbackClock = WatchPlayer.shared.clock
 
     var body: some View {
         ZStack {
@@ -581,8 +583,8 @@ private struct DimNowPlaying: View {
                         .foregroundStyle(Color(white: 0.35))
                         .lineLimit(1)
                 }
-                if player.duration > 0 {
-                    Text("−" + clock(max(0, player.duration - player.currentTime)))
+                if playbackClock.duration > 0 {
+                    Text("−" + clock(max(0, playbackClock.duration - playbackClock.currentTime)))
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(Color(white: 0.3))
                 }
@@ -595,15 +597,15 @@ private struct DimNowPlaying: View {
 // MARK: - Shared pieces
 
 private struct PlaybackProgress: View {
-    @ObservedObject private var player = WatchPlayer.shared
+    @ObservedObject private var playbackClock = WatchPlayer.shared.clock
     @GestureState private var scrubTime: Double?
 
     private var duration: Double {
-        player.duration.isFinite ? min(max(0, player.duration), 100_000_000) : 0
+        playbackClock.duration.isFinite ? min(max(0, playbackClock.duration), 100_000_000) : 0
     }
 
     private var time: Double {
-        scrubTime ?? (player.currentTime.isFinite ? min(max(0, player.currentTime), duration) : 0)
+        scrubTime ?? (playbackClock.currentTime.isFinite ? min(max(0, playbackClock.currentTime), duration) : 0)
     }
 
     var body: some View {
@@ -623,7 +625,7 @@ private struct PlaybackProgress: View {
                             state = seekPosition(value.location.x, width: geo.size.width)
                         }
                         .onEnded { value in
-                            if duration > 0 { player.seek(to: seekPosition(value.location.x, width: geo.size.width)) }
+                            if duration > 0 { WatchPlayer.shared.seek(to: seekPosition(value.location.x, width: geo.size.width)) }
                         }
                 )
             }
@@ -641,8 +643,8 @@ private struct PlaybackProgress: View {
         .accessibilityValue(clock(time))
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: player.seek(to: min(duration, time + 10))
-            case .decrement: player.seek(to: max(0, time - 10))
+            case .increment: WatchPlayer.shared.seek(to: min(duration, time + 10))
+            case .decrement: WatchPlayer.shared.seek(to: max(0, time - 10))
             @unknown default: break
             }
         }

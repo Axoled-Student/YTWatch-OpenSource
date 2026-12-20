@@ -217,6 +217,16 @@ final class WatchFileReceiver: NSObject, ObservableObject {
         return fm.fileExists(atPath: url.path) ? url : nil
     }
 
+    private static let streamDownloadSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 120
+        config.httpMaximumConnectionsPerHost = 3
+        config.networkServiceType = .avStreaming
+        return URLSession(configuration: config)
+    }()
+
     func cacheStream(_ url: URL, track: Track) {
         Task { _ = await self.cacheStreamAsync(url, track: track) }
     }
@@ -233,7 +243,7 @@ final class WatchFileReceiver: NSObject, ObservableObject {
                 // googlevideo throttles plain GETs to ~32 KB/s; Range: bytes=0- downloads at full speed.
                 request.setValue("bytes=0-", forHTTPHeaderField: "Range")
             }
-            let (file, response) = try await URLSession.shared.download(for: request)
+            let (file, response) = try await Self.streamDownloadSession.download(for: request)
             defer { try? fm.removeItem(at: file) }
             let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard let http = response as? HTTPURLResponse,
@@ -247,7 +257,6 @@ final class WatchFileReceiver: NSObject, ObservableObject {
             markFileAvailable(videoId: id)
             upsertTrackDeferred(track, playlistId: Self.streamCachePlaylistID, playlistTitle: "Cached Music", indexInPlaylist: -1)
             scheduleLibraryFlush()
-            flushLibraryNow()
             WatchDiagnostics.shared.log("cached stream \(id)")
             return true
         } catch {
@@ -261,7 +270,7 @@ final class WatchFileReceiver: NSObject, ObservableObject {
         guard MusicResolver.validVideoID(id), thumbnailURL(for: id) == nil,
               let address = track.thumbnailURL, let url = URL(string: address), url.scheme == "https" else { return false }
         do {
-            let (file, response) = try await URLSession.shared.download(from: url)
+            let (file, response) = try await Self.streamDownloadSession.download(from: url)
             defer { try? fm.removeItem(at: file) }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.mimeType == "image/jpeg" else { return false }
             let destination = Self.thumbnailDirectory.appendingPathComponent("\(id).jpg")
