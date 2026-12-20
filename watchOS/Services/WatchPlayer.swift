@@ -1634,7 +1634,8 @@ final class WatchPlayer: ObservableObject {
         if isPlaying, abs(t - currentTime) > 0.05 { lastAudibleAt = Date() }
         currentTime = t
         var needsNowPlayingUpdate = false
-        if isPlaying, t >= 10.0, player?.timeControlStatus == .playing,
+        let cacheThreshold = duration > 0 ? min(10.0, duration * 0.5) : 10.0
+        if isPlaying, t >= cacheThreshold, player?.timeControlStatus == .playing,
            !streamCacheRequested, let url = currentStreamURL, let track = currentTrack {
             streamCacheRequested = true
             let gen = playbackGeneration
