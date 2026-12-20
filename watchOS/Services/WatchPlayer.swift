@@ -1676,10 +1676,8 @@ final class WatchPlayer: ObservableObject {
         // → tracks skip mid-play. Keep the two mechanisms independent.
 
         timeObserverTick += 1
-        // Every 30s while playing. The log showed a track start, the wrist going down, and
-        // then four minutes of nothing — silence in the log is the only way to tell the app
-        // being suspended from it mishandling the end of a track.
-        if timeObserverTick % 60 == 0 {
+        // Every 30s while playing (periodic observer ticks once per second).
+        if timeObserverTick % 30 == 0 {
             WatchDiagnostics.shared.log("playing \(WatchDiagnostics.seconds(t))/\(WatchDiagnostics.seconds(duration)) \(WatchDiagnostics.memoryNote)")
         }
         // Now Playing extrapolates elapsed time from playback rate. Publish only when
@@ -1687,7 +1685,7 @@ final class WatchPlayer: ObservableObject {
         if needsNowPlayingUpdate {
             updateNowPlaying()
         }
-        if timeObserverTick % 20 == 0 { saveLastPlayed() }
+        if timeObserverTick % 10 == 0 { saveLastPlayed() }
     }
 
     /// Stop the current item but keep the persistent player + time observer alive.
