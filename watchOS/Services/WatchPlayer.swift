@@ -89,8 +89,14 @@ final class WatchPlayer: ObservableObject {
 
     static let shared = WatchPlayer()
 
+    enum ClockPublishMode {
+        case live
+        case dimmed
+        case suspended
+    }
+
     let clock = PlaybackClock()
-    private var isForegroundActive = true
+    private var clockPublishMode: ClockPublishMode = .live
 
     @Published var currentTrack: Track?
     @Published var currentPlaylist: Playlist?
@@ -103,14 +109,25 @@ final class WatchPlayer: ObservableObject {
     private var audioOutputRevision = 0
     private(set) var currentTime: Double = 0 {
         didSet {
-            if isForegroundActive, abs(currentTime - clock.currentTime) >= 0.45 || currentTime == 0 {
-                clock.currentTime = currentTime
+            switch clockPublishMode {
+            case .live:
+                if abs(currentTime - clock.currentTime) >= 0.45 || currentTime == 0 {
+                    clock.currentTime = currentTime
+                }
+            case .dimmed:
+                if currentTime == 0 || currentTime < clock.currentTime || abs(currentTime - clock.currentTime) >= 5.0 {
+                    clock.currentTime = currentTime
+                }
+            case .suspended:
+                if currentTime == 0 && clock.currentTime != 0 {
+                    clock.currentTime = 0
+                }
             }
         }
     }
     private(set) var duration: Double = 0 {
         didSet {
-            if isForegroundActive, abs(duration - clock.duration) >= 0.1 || duration == 0 {
+            if abs(duration - clock.duration) >= 0.1 || duration == 0 {
                 clock.duration = duration
             }
         }
@@ -398,11 +415,12 @@ final class WatchPlayer: ObservableObject {
         }
     }
 
-    /// Called when the app changes foreground visibility: skips UI clock publishes while
-    /// backgrounded to save battery and syncs immediately when returning to screen.
-    func setForegroundActive(_ active: Bool) {
-        isForegroundActive = active
-        if active {
+    /// Called when the app changes foreground visibility: publishes at full cadence while
+    /// active, throttles to 5s/track-change in Always-On Display (.dimmed), and suppresses
+    /// periodic UI publishes while backgrounded (.suspended).
+    func setClockPublishMode(_ mode: ClockPublishMode) {
+        clockPublishMode = mode
+        if mode != .suspended {
             clock.currentTime = currentTime
             clock.duration = duration
         }
@@ -410,7 +428,7 @@ final class WatchPlayer: ObservableObject {
 
     /// Called when the app comes back on screen: renews an expired speaker session.
     func appBecameActive() {
-        setForegroundActive(true)
+        setClockPublishMode(.live)
         if outputMode == .speaker && isPlaying {
             SpeakerRuntime.shared.ensureRunning()
         }
