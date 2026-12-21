@@ -50,6 +50,7 @@ struct YTWatchWatchApp: App {
 
         _ = WatchFileReceiver.shared  // activate WCSession
         WatchPlayer.shared.configureAudioSession()
+        Task { await DirectStreamResolver.shared.warmUp() }
     }
 
     var body: some Scene {
@@ -103,10 +104,12 @@ struct YTWatchWatchApp: App {
                 WatchPlayer.shared.appBecameActive()
                 WidgetPublisher.shared.schedule()
             case .inactive:
+                WatchPlayer.shared.setClockPublishMode(.dimmed)
                 // Wrist down / Crown press to Smart Stack: push the latest state before
                 // watchOS takes the snapshot or suspends the app.
                 WidgetPublisher.shared.publishNow()
             case .background:
+                WatchPlayer.shared.setClockPublishMode(.suspended)
                 // Screen-off/wrist-down is when playback problems are reported, so record
                 // the transition — it's what correlates a stop with the app backgrounding.
                 WatchDiagnostics.shared.log("app backgrounded (playing: \(WatchPlayer.shared.isPlaying))")

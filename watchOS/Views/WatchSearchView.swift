@@ -3,6 +3,7 @@ import SwiftUI
 struct WatchSearchView: View {
     @ObservedObject private var settings = ResolverSettings.shared
     @ObservedObject private var player = WatchPlayer.shared
+    @AppStorage("watchUsePhoneSearch") private var usePhoneSearch = false
     @ObservedObject private var receiver = WatchFileReceiver.shared
     @State private var text = ""
     @State private var results: [YouTubeMusicCatalog.Result] = []
@@ -178,7 +179,7 @@ struct WatchSearchView: View {
                 do {
                     let request = WatchSearchProxy.Request(query: requested, filter: requestedFilter)
                     let result = try await WatchSearchProxy.search(
-                        phone: { await WatchFileReceiver.shared.personalizedSearch(request) },
+                        phone: { usePhoneSearch ? await WatchFileReceiver.shared.personalizedSearch(request) : nil },
                         anonymous: { try await YouTubeMusicCatalog().search(requested, filter: requestedFilter) }
                     )
                     try Task.checkCancellation()
@@ -339,6 +340,7 @@ struct CacheIndicator: View {
 struct WatchStreamingSettings: View {
     @ObservedObject private var settings = ResolverSettings.shared
     @ObservedObject private var player = WatchPlayer.shared
+    @AppStorage("watchUsePhoneSearch") private var usePhoneSearch = false
     @ObservedObject private var receiver = WatchFileReceiver.shared
     @State private var isRefreshing = false
     @State private var diagnosticsMessage: String?
@@ -360,6 +362,10 @@ struct WatchStreamingSettings: View {
 
                 NavigationLink("Streaming quality") { WatchQualityPicker() }
                 NavigationLink("Sleep Timer", value: WatchRoute.sleepTimer)
+            }
+            Section("Network") {
+                Toggle("iPhone search proxy", isOn: $usePhoneSearch)
+                    .tint(Color.ytRed)
             }
 
             Section("Library") {
@@ -393,7 +399,6 @@ struct WatchStreamingSettings: View {
                     }
                 }
             }
-
             Section("Music Server") {
                 ResolverURLEditor()
                     .buttonStyle(.bordered)

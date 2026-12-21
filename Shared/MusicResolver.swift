@@ -161,6 +161,11 @@ struct StreamCacheBookkeeping: Sendable {
     }
 }
 
+struct DirectStreamResult: Sendable, Equatable {
+    let url: URL
+    let durationSeconds: Double?
+}
+
 /// Resolves direct YouTube `audio/mp4` (AAC) stream URLs via the anonymous VISIONOS
 /// innertube client. Unlike `music.598787.xyz` (which enforces `premium-aac-only`
 /// >= 240 kbps and returns HTTP 502 on covers, YouTube Videos, and many Japanese
@@ -177,19 +182,25 @@ actor DirectStreamResolver {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
-        config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 20
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 18
+        config.httpMaximumConnectionsPerHost = 4
+        #if os(watchOS) || os(iOS)
+        config.networkServiceType = .avStreaming
+        #endif
         return URLSession(configuration: config)
     }()
 
     private struct CachedEntry {
-        let url: URL
+        let result: DirectStreamResult
         let expiresAt: Date
     }
 
     private var visitorData = ""
+    private var visitorDataTask: Task<String, Never>?
     private var cache: [String: CachedEntry] = [:]
-    private var inFlight: [String: Task<URL?, Never>] = [:]
+    private var inFlight: [String: Task<DirectStreamResult?, Never>] = [:]
 
     /// Prefer direct VISIONOS streaming when using the default resolver with no
     /// explicit format override: it starts ~10x faster on cold tracks and plays
@@ -203,17 +214,27 @@ actor DirectStreamResolver {
         return host == "googlevideo.com" || host.hasSuffix(".googlevideo.com")
     }
 
+    /// Pre-fetch `visitorData` on app launch so the first track tap doesn't block
+    /// waiting for the YouTube homepage HTML.
+    func warmUp() async {
+        _ = await ensureVisitorData()
+    }
+
     func resolve(_ videoId: String) async -> URL? {
+        await resolveStream(videoId)?.url
+    }
+
+    func resolveStream(_ videoId: String) async -> DirectStreamResult? {
         guard MusicResolver.validVideoID(videoId) else { return nil }
         let now = Date()
         if let cached = cache[videoId], cached.expiresAt > now {
-            return cached.url
+            return cached.result
         }
         cache.removeValue(forKey: videoId)
         if let existing = inFlight[videoId] {
             return await existing.value
         }
-        let task = Task<URL?, Never> { [self] in
+        let task = Task<DirectStreamResult?, Never> { [self] in
             await self.fetchWithRetry(videoId: videoId)
         }
         inFlight[videoId] = task
@@ -221,9 +242,9 @@ actor DirectStreamResolver {
         inFlight.removeValue(forKey: videoId)
         if let result {
             let now = Date()
-            let expiry = Self.expiryDate(for: result, now: now)
+            let expiry = Self.expiryDate(for: result.url, now: now)
             if expiry > now {
-                cache[videoId] = CachedEntry(url: result, expiresAt: expiry)
+                cache[videoId] = CachedEntry(result: result, expiresAt: expiry)
                 if cache.count > 64 {
                     cache = cache.filter { $0.value.expiresAt > now }
                 }
@@ -236,25 +257,36 @@ actor DirectStreamResolver {
         guard MusicResolver.validVideoID(videoId) else { return }
         if let cached = cache[videoId], cached.expiresAt > Date() { return }
         if inFlight[videoId] != nil { return }
-        Task { _ = await self.resolve(videoId) }
+        Task { _ = await self.resolveStream(videoId) }
     }
 
     func invalidate(_ videoId: String) {
         cache.removeValue(forKey: videoId)
     }
 
-    private func fetchWithRetry(videoId: String) async -> URL? {
-        if let url = await fetchOnce(videoId: videoId) {
-            return url
+    private func ensureVisitorData() async -> String {
+        if !visitorData.isEmpty { return visitorData }
+        if let existing = visitorDataTask { return await existing.value }
+        let task = Task<String, Never> { [self] in
+            await self.fetchVisitorData()
+        }
+        visitorDataTask = task
+        let fetched = await task.value
+        visitorDataTask = nil
+        if !fetched.isEmpty { visitorData = fetched }
+        return visitorData
+    }
+
+    private func fetchWithRetry(videoId: String) async -> DirectStreamResult? {
+        if let result = await fetchOnce(videoId: videoId) {
+            return result
         }
         visitorData = ""
         return await fetchOnce(videoId: videoId)
     }
 
-    private func fetchOnce(videoId: String) async -> URL? {
-        if visitorData.isEmpty {
-            visitorData = await fetchVisitorData()
-        }
+    private func fetchOnce(videoId: String) async -> DirectStreamResult? {
+        let currentVisitorData = await ensureVisitorData()
         guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             return nil
         }
@@ -275,9 +307,9 @@ actor DirectStreamResolver {
             "userAgent": Self.userAgent,
             "hl": "en",
         ]
-        if !visitorData.isEmpty {
-            client["visitorData"] = visitorData
-            request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        if !currentVisitorData.isEmpty {
+            client["visitorData"] = currentVisitorData
+            request.setValue(currentVisitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
         }
         let body: [String: Any] = [
             "videoId": videoId,
@@ -291,7 +323,10 @@ actor DirectStreamResolver {
               (response as? HTTPURLResponse)?.statusCode == 200 else {
             return nil
         }
-        return Self.pickBestAudioURL(from: data)
+        if visitorData.isEmpty, let respVisitor = Self.extractResponseVisitorData(from: data) {
+            visitorData = respVisitor
+        }
+        return Self.pickBestAudioStream(from: data)
     }
 
     private func fetchVisitorData() async -> String {
@@ -312,9 +347,20 @@ actor DirectStreamResolver {
         return value.isEmpty ? nil : value
     }
 
+    nonisolated static func extractResponseVisitorData(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ctx = json["responseContext"] as? [String: Any],
+              let vd = ctx["visitorData"] as? String, !vd.isEmpty else { return nil }
+        return vd
+    }
+
     /// Selects the highest-bitrate `audio/mp4` stream from a YouTube `/player` response,
     /// preferring the original/default audio track on multi-language (auto-dubbed) videos.
     nonisolated static func pickBestAudioURL(from data: Data) -> URL? {
+        pickBestAudioStream(from: data)?.url
+    }
+
+    nonisolated static func pickBestAudioStream(from data: Data) -> DirectStreamResult? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let playability = json["playabilityStatus"] as? [String: Any],
               playability["status"] as? String == "OK",
@@ -332,8 +378,29 @@ actor DirectStreamResolver {
         }
         let pool = primaryTracks.isEmpty ? aacFormats : primaryTracks
         let best = pool.max { ($0["bitrate"] as? Int ?? 0) < ($1["bitrate"] as? Int ?? 0) }
-        guard let rawURL = best?["url"] as? String else { return nil }
-        return makeURL(rawURL)
+        guard let best, let rawURL = best["url"] as? String, let url = makeURL(rawURL) else { return nil }
+        let durationSeconds = extractDurationSeconds(format: best, root: json)
+        return DirectStreamResult(url: url, durationSeconds: durationSeconds)
+    }
+
+    nonisolated private static func extractDurationSeconds(format: [String: Any], root: [String: Any]) -> Double? {
+        if let ms = parseNumeric(format["approxDurationMs"]), ms > 0 {
+            let secs = ms / 1000.0
+            if secs.isFinite && secs > 0 && secs < 100_000 { return secs }
+        }
+        if let details = root["videoDetails"] as? [String: Any],
+           let secs = parseNumeric(details["lengthSeconds"]),
+           secs.isFinite && secs > 0 && secs < 100_000 {
+            return secs
+        }
+        return nil
+    }
+
+    nonisolated private static func parseNumeric(_ value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        if let s = value as? String { return Double(s) }
+        return nil
     }
 
     nonisolated static func makeURL(_ raw: String) -> URL? {
