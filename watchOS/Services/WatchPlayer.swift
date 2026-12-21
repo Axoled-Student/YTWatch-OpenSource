@@ -822,6 +822,17 @@ final class WatchPlayer: ObservableObject {
         preloadNextOnlineTrack(downloadAudio: currentStreamURL == nil || streamCacheRequested)
     }
 
+    /// Jump directly to a queued track in Up Next and start playing it.
+    func playQueuedTrack(videoId: String) {
+        guard let playlist = currentPlaylist,
+              let trackIdx = playlist.tracks.firstIndex(where: { $0.videoId == videoId }),
+              let idx = queue.jumpTo(trackIndex: trackIdx) else { return }
+        queueRevision += 1
+        currentIndex = idx
+        haptic(.click)
+        playTrack(at: idx)
+    }
+
     func play() {
         routeLossPauseDate = nil
         playbackWatchdog.userTookControl()

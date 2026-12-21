@@ -125,6 +125,14 @@ public struct PlaybackQueue: Equatable, Sendable {
         order.insert(trackIndex, at: insertAt)
     }
 
+    /// Jump directly to a queued track in Up Next and return its track index.
+    @discardableResult
+    public mutating func jumpTo(trackIndex: Int) -> Int? {
+        guard let qpos = order.firstIndex(of: trackIndex), qpos > position else { return nil }
+        position = qpos
+        return trackIndex
+    }
+
     /// Upcoming track indices (after the current position), capped at `limit`.
     public func upNext(limit: Int) -> [Int] {
         guard limit > 0, position + 1 < order.count else { return [] }
