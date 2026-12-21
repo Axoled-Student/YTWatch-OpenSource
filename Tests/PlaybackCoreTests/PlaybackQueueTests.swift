@@ -226,6 +226,25 @@ final class PlaybackQueueTests: XCTestCase {
         XCTAssertEqual(q.order, [0, 1, 2])
     }
 
+    func testJumpToUpcomingTrack() {
+        var q = PlaybackQueue()
+        var r = rng()
+        q.build(availableIndices: [0, 1, 2, 3, 4], startAt: 1, shuffled: false, using: &r)
+        XCTAssertEqual(q.jumpTo(trackIndex: 3), 3)
+        XCTAssertEqual(q.currentIndex, 3)
+        XCTAssertEqual(q.upNext(limit: 10), [4])
+    }
+
+    func testJumpToCurrentOrPastTrackIsNoOp() {
+        var q = PlaybackQueue()
+        var r = rng()
+        q.build(availableIndices: [0, 1, 2, 3], startAt: 2, shuffled: false, using: &r)
+        XCTAssertNil(q.jumpTo(trackIndex: 2))
+        XCTAssertNil(q.jumpTo(trackIndex: 0))
+        XCTAssertNil(q.jumpTo(trackIndex: 99))
+        XCTAssertEqual(q.currentIndex, 2)
+    }
+
     // MARK: - Up Next
 
     func testUpNext() {
